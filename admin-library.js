@@ -473,6 +473,12 @@ async function manageRecord(kind,id,operation,area) {
     if (active()) panel.replaceChildren(node('p',error?.message || 'This record cannot be changed yet. Check linked records and delivery status.'));
   }
 }
+// Show the server's specific reason when a check is refused; otherwise the general explanation.
+function checkReason(error, fallback) {
+  const code = String(error?.code || '');
+  const message = typeof error?.message === 'string' ? error.message.replace(/^Firebase: /,'').trim() : '';
+  return (code.includes('invalid-argument') || code.includes('failed-precondition')) && message && message.length <= 600 ? message : fallback;
+}
 // The server's answer to "may this person approve this version?" Older servers send nothing.
 function approvalRule(value) {
   if (value === undefined) return {status:'clear',blocked:false,override_allowed:false};
@@ -569,7 +575,7 @@ async function approveCampaign(row,panel,confirmation = null,preparedTicket = nu
     }
     panel.replaceChildren(node('p',confirmation ?
       'Campaign approval could not be confirmed. Refresh the library and check Approved before retrying; the request may have completed. Changed settings require a new review.' :
-      'Campaign approval checks did not pass. Review sponsor status, dates, required settings, exposure conflicts, and the saved campaign. The campaign must be unapproved and disabled.'));
+      checkReason(error,'Campaign approval checks did not pass. Review sponsor status, dates, required settings, exposure conflicts, and the saved campaign. The campaign must be unapproved and disabled.')));
   } finally {
     if (campaignApprovalBusyTicket === ticket) campaignApprovalBusyTicket = null;
   }
@@ -641,7 +647,7 @@ async function activateCreative(row,panel,confirmation = null,preparedTicket = n
     }
     panel.replaceChildren(node('p',confirmation ?
       'Activation could not be confirmed. Refresh the library and check Enabled before retrying; the request may have completed. Changed content, media, or approval requires a new review.' :
-      'Activation checks did not pass. Review the saved approval, private media, sponsor, dates, and platforms. Creatives without recorded approval must be reviewed and approved first.'));
+      checkReason(error,'Activation checks did not pass. Review the saved approval, private media, sponsor, dates, and platforms. Creatives without recorded approval must be reviewed and approved first.')));
   } finally {
     if (activationBusyTicket === ticket) activationBusyTicket = null;
   }
@@ -715,7 +721,7 @@ async function approveCreative(row,panel,confirmation = null,preparedTicket = nu
     }
     panel.replaceChildren(node('p',confirmation ?
       'Approval could not be confirmed. Refresh the library and check Approved before retrying; the request may have completed. Changed content or media requires a new review.' :
-      'Approval checks did not pass. This flow requires an unapproved, disabled creative with complete content, valid dates, and uploaded private media. Refresh the library and review the saved record.'));
+      checkReason(error,'Approval checks did not pass. This flow requires an unapproved, disabled creative with complete content, valid dates, and uploaded private media. Refresh the library and review the saved record.')));
   } finally {
     if (approvalBusyTicket === ticket) approvalBusyTicket = null;
   }
@@ -794,7 +800,7 @@ async function resumeCampaign(row,panel,confirmation = null,preparedTicket = nul
     }
     panel.replaceChildren(node('p',confirmation ?
       'Resume could not be confirmed. Refresh the library and check Enabled before trying again; the request may have completed.' :
-      'Activation or resume checks did not pass. Review recorded campaign and creative approvals, uploaded private media, sponsor status, dates, coverage, and positive exposure allocation. Older records without recorded approvals require review before resuming.'));
+      checkReason(error,'Activation or resume checks did not pass. Review recorded campaign and creative approvals, uploaded private media, sponsor status, dates, coverage, and positive exposure allocation. Older records without recorded approvals require review before resuming.')));
   } finally {
     if (resumeBusyTicket === ticket) resumeBusyTicket = null;
   }
