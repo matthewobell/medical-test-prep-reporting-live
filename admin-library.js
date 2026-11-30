@@ -123,7 +123,7 @@ function clearLibrary() {
   $('records').replaceChildren(); $('details').replaceChildren(); $('fetched').textContent = '';
   $('sponsor-filter').replaceChildren(new Option('All sponsors','all'));
   $('workspace-navigation').hidden = true;
-  for (const id of ['campaign-count','creative-count','draft-count']) $(id).textContent = '0';
+  for (const id of ['stat-label','stat-count','stat-subtotal']) $(id).textContent = '';
   $('record-head').replaceChildren();
   $('library-filters').hidden = true; $('library-search').value = ''; $('record-status').value = 'all'; remembered = {}; section = 'campaigns'; detailTab = 'Overview';
   $('campaign-filter').replaceChildren(new Option('All campaigns','all'));
@@ -451,8 +451,15 @@ async function manageRecord(kind,id,operation,area) {
         if (!active()) return;
         if (receipt?.environment !== config.environment || receipt.kind !== kind || receipt.target_id !== id ||
             receipt.operation !== operation || !/^[0-9a-f]{64}$/.test(receipt.history_id || '')) throw Error('Invalid receipt');
+        // Come back to the same section, archive view and filters the action started from.
+        const place = {section, archiveMode, status:$('record-status').value, search:$('library-search').value,
+          sponsor:$('sponsor-filter').value, campaign:$('campaign-filter').value};
         await load(); if (user?.uid !== uid || !catalog) return;
-        section = kind === 'draft' ? 'drafts' : kind === 'creative' ? 'creatives' : kind + 's';
+        section = place.section; archiveMode = place.archiveMode; visibleCount = PAGE_SIZE;
+        $('record-status').value = place.status; $('library-search').value = place.search;
+        if ([...$('sponsor-filter').options].some(option => option.value === place.sponsor)) $('sponsor-filter').value = place.sponsor;
+        updateCampaigns();
+        if ([...$('campaign-filter').options].some(option => option.value === place.campaign)) $('campaign-filter').value = place.campaign;
         selected = operation === 'delete' ? null : id; render();
         notice(kind + ' ' + (operation === 'delete' ? 'deleted' : operation === 'archive' ? 'archived' : 'restored') + '.');
       } catch (error) {
@@ -1221,10 +1228,10 @@ function showSummary(shown, total, label, extra) {
   summary.append(' \u00b7 ',more);
 }
 function renderTable(rows) {
-  const columns = section === 'campaigns' ? ['Campaign','Approval','Enabled','Platforms','Exposure share','Ad creatives'] :
-    section === 'creatives' ? ['Ad creative','Approval','Enabled','Platforms','Rotation weight'] :
+  const columns = section === 'campaigns' ? ['Campaign','Approval','Enabled','Platforms','Exposure share','Creatives'] :
+    section === 'creatives' ? ['Creative','Approval','Enabled','Platforms','Rotation weight'] :
     section === 'sponsors' ? ['Sponsor','Enabled','Campaigns'] : ['Draft','Type','Saved','Revision'];
-  const numeric = ['Ad creatives','Rotation weight','Campaigns','Revision'];
+  const numeric = ['Creatives','Rotation weight','Campaigns','Revision'];
   const header = node('tr'); for (const title of columns) header.append(node('th',title,numeric.includes(title) ? 'num' : undefined));
   $('record-head').replaceChildren(header); $('records').replaceChildren();
   if (!rows.length) { const tr = node('tr'), td = node('td','No records match these filters.','empty'); td.colSpan = columns.length; tr.append(td); $('records').append(tr); return 0; }
@@ -1260,13 +1267,34 @@ function renderTable(rows) {
   }
   return shown;
 }
+// One count card for the section on screen.
+function sectionStat() {
+  const card = document.querySelector('.stats'); if (!card) return;
+  card.hidden = section === 'media';
+  if (section === 'media') return;
+  const rows = section === 'drafts' ? drafts : catalog[section];
+  const archived = section === 'drafts' ? rows.filter(row => row.status === 'archived').length : rows.filter(row => row.archived === true).length;
+  const active = rows.length - archived;
+  const enabled = section === 'drafts' ? null : rows.filter(row => row.archived !== true && row.enabled === true && (section === 'sponsors' || row.approved === true)).length;
+  $('stat-label').textContent = (archiveMode ? 'Archived ' : '') + ({campaigns:'campaigns',creatives:'creatives',sponsors:'sponsors',drafts:'drafts'})[section].replace(/^./, letter => archiveMode ? letter : letter.toUpperCase());
+  $('stat-count').textContent = String(archiveMode ? archived : active);
+  $('stat-subtotal').textContent = archiveMode ? active + ' active' :
+    section === 'drafts' ? 'Not served to users · ' + archived + ' archived' :
+    enabled + (section === 'sponsors' ? ' enabled' : ' approved and enabled') + ' · ' + archived + ' archived';
+}
+// Only the create buttons that belong to the section on screen.
+function createButtons() {
+  const show = archiveMode || section === 'media' ? [] : section === 'drafts' ? ['new-campaign','new-creative'] :
+    ({campaigns:['new-campaign'],creatives:['new-creative'],sponsors:['new-sponsor']})[section] || [];
+  for (const id of ['new-campaign','new-creative','new-sponsor']) $(id).hidden = !show.includes(id);
+}
 function render() {
   if (!catalog || !user) return;
   let archiveTabs = $('archive-section-tabs');
   if (!archiveTabs) {
     archiveTabs = node('nav',undefined,'tabs'); archiveTabs.id = 'archive-section-tabs';
     archiveTabs.setAttribute('aria-label','Archive sections');
-    for (const [type,label] of [['sponsors','Sponsors'],['campaigns','Campaigns'],['creatives','Ad creatives'],['drafts','Drafts']]) {
+    for (const [type,label] of [['sponsors','Sponsors'],['campaigns','Campaigns'],['creatives','Creatives'],['drafts','Drafts']]) {
       const tab = node('button',label); tab.type = 'button'; tab.onclick = () => switchArchive(type); archiveTabs.append(tab);
     }
     const stats = document.querySelector('.stats'); stats?.parentNode?.insertBefore(archiveTabs,stats);
@@ -1274,21 +1302,13 @@ function render() {
   archiveTabs.hidden = !archiveMode;
   $('tab-media').setAttribute('aria-pressed', String(section === 'media' && !archiveMode));
   if (section === 'media') { renderMediaLibrary(); return; }
-  if (archiveMode) for (const tab of archiveTabs.children) tab.setAttribute('aria-pressed',String(tab.textContent === ({sponsors:'Sponsors',campaigns:'Campaigns',creatives:'Ad creatives',drafts:'Drafts'})[section]));
-  const titles = {campaigns:'Campaigns',creatives:'Ad creatives',sponsors:'Sponsors',drafts:'Drafts'};
+  if (archiveMode) for (const tab of archiveTabs.children) tab.setAttribute('aria-pressed',String(tab.textContent === ({sponsors:'Sponsors',campaigns:'Campaigns',creatives:'Creatives',drafts:'Drafts'})[section]));
+  const titles = {campaigns:'Campaigns',creatives:'Creatives',sponsors:'Sponsors',drafts:'Drafts'};
   $('browse-title').textContent = archiveMode ? 'Archive · ' + titles[section] : titles[section];
   $('browse-description').textContent = archiveMode ? 'Archived records are kept here separately from active work.' : section === 'drafts' ? 'Continue saved work without changing ad delivery.' : section === 'campaigns' ? 'Manage campaigns and the ads within them.' : section === 'creatives' ? 'Manage the ads within your campaigns.' : 'Inspect sponsor records and their campaigns.';
   $('library-search').placeholder = 'Search ' + titles[section].toLowerCase() + ' by name or ID';
-  $('campaign-count').textContent = String(catalog.campaigns.length);
-  $('creative-count').textContent = String(catalog.creatives.length);
-  $('draft-count').textContent = String(drafts.length);
-  $('campaign-subtotal').textContent = catalog.campaigns.filter(row => row.enabled && !row.archived).length + ' enabled · ' + catalog.campaigns.filter(row => row.archived).length + ' archived';
-  $('creative-subtotal').textContent = catalog.creatives.filter(row => row.enabled && row.approved && !row.archived).length + ' approved and enabled';
-  $('draft-subtotal').textContent = 'Not served to users';
-  document.querySelectorAll('.stats .stat').forEach((card,index) => card.classList.toggle('current',!archiveMode && ['campaigns','creatives','drafts'][index] === section));
-  $('guide-sponsor-status').textContent = catalog.sponsors.filter(row => row.enabled && !row.archived).length + ' enabled';
-  $('guide-campaign-status').textContent = catalog.campaigns.filter(row => row.enabled && row.approved && !row.archived).length + ' active';
-  $('guide-creative-status').textContent = catalog.creatives.filter(row => row.enabled && row.approved && !row.archived).length + ' active';
+  sectionStat();
+  createButtons();
   $('record-status').disabled = archiveMode;
   $('tab-archive').setAttribute('aria-pressed',String(archiveMode));
   $('tab-drafts').setAttribute('aria-pressed',String(section === 'drafts' && !archiveMode));
@@ -1307,7 +1327,7 @@ function render() {
 }
 function renderMediaLibrary() {
   archiveMode = false;
-  document.querySelectorAll('.stats .stat.current').forEach(card => card.classList.remove('current'));
+  sectionStat(); createButtons();
   $('browse-title').textContent = 'Media library';
   $('browse-description').textContent = 'Private creative files organized by sponsor and folder.';
   $('library-search').placeholder = 'Search media by filename or ID';
@@ -1348,7 +1368,6 @@ function renderMediaLibrary() {
   const create = node('button','Create folder'); create.type = 'submit'; form.append(sponsor,nameInput,parent,create);
   const status = node('p',undefined,'muted'); form.onsubmit = async event => { event.preventDefault(); if (!sponsor.value) { status.textContent = 'Choose a sponsor first.'; return; } create.disabled = true; status.textContent = 'Creating folder…'; try { const result = await createMediaFolder({name:nameInput.value.trim(),sponsor_id:sponsor.value,parent_id:parent.value || null}); mediaLibrary.folders.push(result.data.folder); nameInput.value = ''; sponsor.dispatchEvent(new Event('change')); status.textContent = 'Folder created.'; renderMediaLibrary(); } catch { status.textContent = 'Folder could not be created. Check your access and try again.'; } finally { create.disabled = false; } };
   panel.append(form,status); const list = node('ul'); for (const folder of mediaLibrary.folders) { const li = node('li',folder.name + (folder.parent_id ? ' (subfolder)' : '') + ' · ' + (catalog.sponsors.find(row => row.id === folder.sponsor_id)?.name || folder.sponsor_id)); list.append(li); } panel.append(list); $('details').append(panel);
-  $('campaign-count').textContent = String(catalog.campaigns.length); $('creative-count').textContent = String(catalog.creatives.length); $('draft-count').textContent = String(drafts.length);
 }
 async function load() {
   if (!user) return;
@@ -2105,9 +2124,6 @@ $('sponsor-create-close').onclick = () => {
 };
 $('new-campaign').onclick = () => openEditor({kind:'campaign',target_id:null,fields:{}});
 $('new-creative').onclick = () => openEditor({kind:'creative',target_id:null,fields:{}});
-$('guide-sponsor').onclick = () => { switchSection('sponsors'); openSponsorCreate(); };
-$('guide-campaign').onclick = () => { switchSection('campaigns'); $('new-campaign').click(); };
-$('guide-creative').onclick = () => { switchSection('creatives'); $('new-creative').click(); };
 $('tab-drafts').onclick = () => switchSection('drafts');
 $('reload-draft').onclick = () => {
   if (editor?.id && !draftBusy && (!dirty || window.confirm('Discard your unsaved changes and load the latest saved version?'))) readDraft(editor.id,$('reload-draft'));
