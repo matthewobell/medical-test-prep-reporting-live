@@ -141,6 +141,7 @@ function validateLibrary(data) {
       if (!row || typeof row.id !== 'string' || !row.id || row.id.length > 200 || row.id.includes('/') || seen.has(row.id)) throw Error('Invalid record');
       seen.add(row.id);
       if (row.archived != null && typeof row.archived !== 'boolean') throw Error('Invalid archive state');
+      if (row.approved_by_override != null && row.approved_by_override !== true) throw Error('Invalid approval flag');
       for (const key of fields[type]) {
         const value = row[key];
         if (value == null) continue;
@@ -227,7 +228,7 @@ function detail(row) {
   ++resumeRequest; resumePanel = null;
   ++publishedPreviewRequest;
   ++rollbackRequest; rollbackPanel = null;
-  const state = row.archived ? 'Archived \u00b7 Cannot serve ads' : [typeof row.approved === 'boolean' ? (row.approved ? 'Approved' : 'Not approved') : null,
+  const state = row.archived ? 'Archived \u00b7 Cannot serve ads' : [typeof row.approved === 'boolean' ? (row.approved ? (row.approved_by_override ? 'Approved by override' : 'Approved') : 'Not approved') : null,
     row.enabled ? 'Enabled' : 'Disabled'].filter(Boolean).join(' \u00b7 ');
   $('details').replaceChildren(detailHeader(row.name || row.id,row.id,state,row.archived ? '' : row.enabled ? 'on' : row.approved === false ? 'wait' : ''));
   const groups = section === 'campaigns' ? [
@@ -461,7 +462,53 @@ async function manageRecord(kind,id,operation,area) {
     if (active()) panel.replaceChildren(node('p',error?.message || 'This record cannot be changed yet. Check linked records and delivery status.'));
   }
 }
-async function approveCampaign(row,panel,confirmation = null,preparedTicket = null,acknowledged = false) {
+// The server's answer to "may this person approve this version?" Older servers send nothing.
+function approvalRule(value) {
+  if (value === undefined) return {status:'clear',blocked:false,override_allowed:false};
+  if (!value || !['clear','self','unknown'].includes(value.status) || typeof value.blocked !== 'boolean' ||
+      typeof value.override_allowed !== 'boolean') throw Error('Invalid approval rule');
+  return value;
+}
+// Approval checkbox and button, plus the admin override reason when the server allows one.
+function approvalControls(panel,rule,statement,buttonText,submit) {
+  if (rule.blocked && !rule.override_allowed) {
+    panel.append(node('p',rule.status === 'unknown' ?
+      'You can\u2019t approve this version because the record can\u2019t show who changed it. Republish it to start a complete record, or ask an admin to approve it with an override.' :
+      'You can\u2019t approve this version because you changed it. Ask a different admin or ads-team member to approve it.','approval-blocked'));
+    return;
+  }
+  const check = node('input'); check.type = 'checkbox';
+  const label = node('label'); label.append(check,document.createTextNode(statement));
+  let reason = null;
+  if (rule.override_allowed) {
+    const box = node('div',undefined,'override-box'), id = 'override-reason-' + (++controlNumber);
+    const title = node('label',rule.blocked ? 'Admin override reason (required)' : 'Admin override reason (optional in the test project)');
+    title.htmlFor = id;
+    reason = node('input'); reason.id = id; reason.maxLength = 500;
+    reason.placeholder = 'For example: no second reviewer is available before launch';
+    box.append(title,reason,node('p','10 to 500 characters. Saved with the approval and in the change history.','muted'));
+    panel.append(box);
+  }
+  const confirm = node('button',rule.blocked ? 'Approve with admin override' : buttonText); confirm.type = 'button'; confirm.disabled = true;
+  const ready = () => {
+    const text = reason ? reason.value.trim() : '';
+    confirm.disabled = !check.checked || (rule.blocked && text.length < 10) || (text.length > 0 && text.length < 10);
+    if (reason && !rule.blocked) confirm.textContent = text ? 'Approve with admin override' : buttonText;
+  };
+  check.onchange = ready; if (reason) reason.oninput = ready;
+  confirm.onclick = () => { if (!confirm.disabled) submit(reason && reason.value.trim() ? reason.value.trim() : null); };
+  panel.append(label,confirm);
+}
+// Show the server's own explanation when a confirmed approval is refused.
+function approvalRefusal(error,overrideReason) {
+  const code = error?.code || '';
+  if ((code.includes('failed-precondition') || code.includes('invalid-argument') ||
+       (overrideReason && code.includes('permission-denied'))) && typeof error.message === 'string' && error.message) {
+    return error.message.replace(/^Firebase: /,'').slice(0,600);
+  }
+  return null;
+}
+async function approveCampaign(row,panel,confirmation = null,preparedTicket = null,acknowledged = false,overrideReason = null) {
   if (!user || !catalog || editor || campaignApprovalBusyTicket !== null ||
       (confirmation && (!acknowledged || preparedTicket !== campaignApprovalRequest))) return;
   const run = generation, uid = user.uid, currentCatalog = catalog, ticket = ++campaignApprovalRequest;
@@ -472,14 +519,14 @@ async function approveCampaign(row,panel,confirmation = null,preparedTicket = nu
   status.setAttribute('role','status'); status.setAttribute('aria-live','polite'); panel.replaceChildren(status);
   try {
     const data = (await requestCampaignApproval({action:confirmation ? 'approve' : 'prepare',target_id:row.id,
-      ...(confirmation ? {confirmation} : {})})).data;
+      ...(confirmation ? {confirmation,...(overrideReason ? {override_reason:overrideReason} : {})} : {})})).data;
     if (!active()) return;
     if (confirmation) {
       if (data?.environment !== config.environment || data.target_id !== row.id || data.approved !== true || data.enabled !== false ||
           !/^[0-9a-f]{64}$/.test(data.history_id || '') || !/^[0-9a-f]{64}$/.test(data.settings_digest || '') ||
-          !Number.isFinite(Date.parse(data.approved_at))) throw Error('Invalid campaign approval receipt');
+          !Number.isFinite(Date.parse(data.approved_at)) || (data.override != null && typeof data.override !== 'boolean')) throw Error('Invalid campaign approval receipt');
       await load();
-      if (user?.uid === uid) notice('Campaign approved in the ' + config.projectLabel + '. Enabled remains No. Delivery requires separate activation and eligible allocation.');
+      if (user?.uid === uid) notice('Campaign approved in the ' + config.projectLabel + (data.override ? ' with an admin override' : '') + '. Enabled remains No. Delivery requires separate activation and eligible allocation.');
       return;
     }
     if (data?.environment !== config.environment || data.target_id !== row.id || data.approved !== false || data.enabled !== false ||
@@ -489,6 +536,7 @@ async function approveCampaign(row,panel,confirmation = null,preparedTicket = nu
     const campaign = validateLibrary({environment:config.environment,fetched_at:new Date().toISOString(),
       sponsors:[],campaigns:[data.campaign],creatives:[]}).campaigns[0];
     if (campaign.approved !== false || campaign.enabled !== false) throw Error('Invalid campaign flags');
+    const rule = approvalRule(data.approval_rule);
     panel.replaceChildren(node('h3','Review campaign approval'),node('p',
       'Only Approved changes from No to Yes. Enabled stays No. Review the exact sponsor, dates, platforms, targeting, exposure shares, and creative overrides. Nothing has been approved yet.'));
     const list = node('dl');
@@ -499,14 +547,12 @@ async function approveCampaign(row,panel,confirmation = null,preparedTicket = nu
       const warnings = node('ul'); for (const warning of data.warnings) warnings.append(node('li',warning)); panel.append(warnings);
     }
     panel.append(node('p','Approval does not enable delivery or reserve exposure. Publishing edits or restoring settings clears approval and disables the campaign. Confirmation rechecks the saved configuration.','muted'));
-    const check = node('input'); check.type = 'checkbox';
-    const label = node('label'); label.append(check,document.createTextNode(' I reviewed these campaign settings and approve this version.'));
-    const confirm = node('button','Confirm campaign approval'); confirm.type = 'button'; confirm.disabled = true;
-    check.onchange = () => { confirm.disabled = !check.checked; };
-    confirm.onclick = () => { if (check.checked) approveCampaign(row,panel,data.confirmation,ticket,true); };
-    panel.append(label,confirm);
+    approvalControls(panel,rule,' I reviewed these campaign settings and approve this version.','Confirm campaign approval',
+      reason => approveCampaign(row,panel,data.confirmation,ticket,true,reason));
   } catch (error) {
     if (!active()) return;
+    const refusal = confirmation && approvalRefusal(error,overrideReason);
+    if (refusal) { panel.replaceChildren(node('p',refusal,'approval-blocked')); return; }
     if (error?.code?.includes('permission-denied') || error?.code?.includes('unauthenticated')) {
       clearLibrary(); notice('Staff campaign approval access could not be confirmed. Sign in with an approved account.',true); return;
     }
@@ -589,7 +635,7 @@ async function activateCreative(row,panel,confirmation = null,preparedTicket = n
     if (activationBusyTicket === ticket) activationBusyTicket = null;
   }
 }
-async function approveCreative(row,panel,confirmation = null,preparedTicket = null,acknowledged = false) {
+async function approveCreative(row,panel,confirmation = null,preparedTicket = null,acknowledged = false,overrideReason = null) {
   if (!user || !catalog || editor || approvalBusyTicket !== null ||
       (confirmation && (!acknowledged || preparedTicket !== approvalRequest))) return;
   const run = generation, uid = user.uid, currentCatalog = catalog, ticket = ++approvalRequest;
@@ -600,14 +646,14 @@ async function approveCreative(row,panel,confirmation = null,preparedTicket = nu
   status.setAttribute('role','status'); status.setAttribute('aria-live','polite'); panel.replaceChildren(status);
   try {
     const data = (await requestCreativeApproval({action:confirmation ? 'approve' : 'prepare',target_id:row.id,
-      ...(confirmation ? {confirmation} : {})})).data;
+      ...(confirmation ? {confirmation,...(overrideReason ? {override_reason:overrideReason} : {})} : {})})).data;
     if (!active()) return;
     if (confirmation) {
       if (data?.environment !== config.environment || data.target_id !== row.id || data.approved !== true || data.enabled !== false ||
           !/^[0-9a-f]{64}$/.test(data.history_id || '') || !/^[0-9a-f]{64}$/.test(data.content_digest || '') ||
-          !Number.isFinite(Date.parse(data.approved_at))) throw Error('Invalid approval receipt');
+          !Number.isFinite(Date.parse(data.approved_at)) || (data.override != null && typeof data.override !== 'boolean')) throw Error('Invalid approval receipt');
       await load();
-      if (user?.uid === uid) notice('Creative approved in the ' + config.projectLabel + '. Enabled remains No. It will not serve until separately activated.');
+      if (user?.uid === uid) notice('Creative approved in the ' + config.projectLabel + (data.override ? ' with an admin override' : '') + '. Enabled remains No. It will not serve until separately activated.');
       return;
     }
     if (data?.environment !== config.environment || data.target_id !== row.id || data.approved !== false || data.enabled !== false ||
@@ -616,6 +662,7 @@ async function approveCreative(row,panel,confirmation = null,preparedTicket = nu
     const creative = validateLibrary({environment:config.environment,fetched_at:new Date().toISOString(),
       sponsors:[],campaigns:[],creatives:[data.creative]}).creatives[0];
     if (creative.approved !== false || creative.enabled !== false || !['image','video'].includes(creative.media_type)) throw Error('Invalid creative');
+    const rule = approvalRule(data.approval_rule);
     const slots = creative.media_type === 'image' ? {image:'image_url'} : {video:'video_url',poster:'video_poster_image_url'};
     if (!data.media || Object.keys(data.media).length !== Object.keys(slots).length || !Array.isArray(data.warnings) ||
         data.warnings.length > 500 || data.warnings.some(value => typeof value !== 'string' || value.length > 4000)) throw Error('Invalid media evidence');
@@ -646,14 +693,12 @@ async function approveCreative(row,panel,confirmation = null,preparedTicket = nu
       panel.append(preview,previewStatus,stage);
     }
     panel.append(node('p','Private file versions were checked. Image appearance and video playback require your review. Publishing edits will clear approval and disable this creative.','muted'));
-    const check = node('input'); check.type = 'checkbox';
-    const label = node('label'); label.append(check,document.createTextNode(' I reviewed this content, destination, and saved media and approve this version.'));
-    const confirm = node('button','Confirm creative approval'); confirm.type = 'button'; confirm.disabled = true;
-    check.onchange = () => { confirm.disabled = !check.checked; };
-    confirm.onclick = () => { if (check.checked) approveCreative(row,panel,data.confirmation,ticket,true); };
-    panel.append(label,confirm);
+    approvalControls(panel,rule,' I reviewed this content, destination, and saved media and approve this version.','Confirm creative approval',
+      reason => approveCreative(row,panel,data.confirmation,ticket,true,reason));
   } catch (error) {
     if (!active()) return;
+    const refusal = confirmation && approvalRefusal(error,overrideReason);
+    if (refusal) { panel.replaceChildren(node('p',refusal,'approval-blocked')); return; }
     if (error?.code?.includes('permission-denied') || error?.code?.includes('unauthenticated')) {
       clearLibrary(); notice('Staff approval access could not be confirmed. Sign in with an approved account.',true); return;
     }
