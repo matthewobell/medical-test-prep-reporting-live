@@ -1569,9 +1569,12 @@ function editField(parent, key, value, choices = null) {
 function linkExamAndModule(parent) {
   const exam = parent.querySelector(':scope > .field-exam select'), module = parent.querySelector(':scope > .field-module select');
   if (!exam || !module) return;
+  const groups = [...module.querySelectorAll('optgroup')];
   const filter = () => {
-    for (const group of module.querySelectorAll('optgroup')) { const on = !exam.value || group.dataset.exam === exam.value; group.hidden = !on; group.disabled = !on; }
-    if (module.selectedOptions[0]?.parentElement?.disabled) module.value = '';
+    const current = module.value;
+    for (const group of groups) group.remove();
+    for (const group of groups) if (!exam.value || group.dataset.exam === exam.value) module.append(group);
+    module.value = [...module.options].some(option => option.value === current) ? current : '';
   };
   exam.addEventListener('change',filter); filter();
 }
@@ -1630,13 +1633,20 @@ function openEditor(draft) {
   } else {
     grid.append(node('p','Rotation weight applies within a campaign, not to its exposure share.','wide field-help'));
     for (const [title,subtitle,keys] of [
-      ['Copy','Headline, body, button and link',['eyebrow_text','headline','body_text','disclaimer_text','cta_text','click_url']],
-      ['Media links','Format, type, links and mute setting',['display_format','media_type','video_muted_by_default','image_url','video_url','video_poster_image_url']]
+      ['Copy','Headline, body, button and link',['eyebrow_text','headline','body_text','disclaimer_text','cta_text','click_url']]
     ]) {
       const panel = disclosure(title,subtitle,keys.length + ' fields');
       const content = node('div',undefined,'field-grid'); panel.append(content); root.append(panel);
       for (const key of keys) parents[key] = content;
     }
+    const media = disclosure('Media','Format, type and files','');
+    media.classList.add('media-section'); media.open = true;
+    const content = node('div',undefined,'field-grid'); media.append(content); root.append(media);
+    for (const key of ['display_format','media_type','video_muted_by_default']) parents[key] = content;
+    // Published file links are kept and sent unchanged, but are not typed by hand.
+    const links = node('div'); links.hidden = true; media.append(links);
+    for (const key of ['image_url','video_url','video_poster_image_url']) parents[key] = links;
+    parents.mediaSection = media;
   }
   for (const key of fields[type].filter(key => !['approved','enabled'].includes(key))) {
     const choices = key === 'sponsor_id' ? catalog.sponsors.map(row => [row.id,row.name || row.id]) :
@@ -1644,9 +1654,19 @@ function openEditor(draft) {
     const parent = parents[key] || grid;
     readers.push([key,['share_schedule','creative_overrides'].includes(key) ? editList(parent,key,draft.fields[key]) : editField(parent,key,draft.fields[key],choices)]);
   }
-  editorRead = () => ({...Object.fromEntries(readers.map(([key,read]) => [key,read()])),
-    ...(editor.kind === 'creative' ? {media_assets:{...editor.fields.media_assets}} : {})});
-  if (draft.kind === 'creative') uploadControls();
+  editorRead = () => {
+    const values = Object.fromEntries(readers.map(([key,read]) => [key,read()]));
+    if (editor.kind !== 'creative') return values;
+    // One source per media slot: an uploaded file replaces the published link, and
+    // links for slots the chosen media type does not use are cleared.
+    const used = values.media_type === 'image' ? ['image'] : values.media_type === 'video' ? ['video','poster'] : null;
+    for (const [slot,key] of Object.entries(MEDIA_SLOTS)) {
+      if (editor.fields.media_assets[slot] || pendingMedia[slot] || (used && !used.includes(slot))) values[key] = null;
+      else if (values[key] == null && publishedLink(slot)) values[key] = publishedLink(slot);
+    }
+    return {...values, media_assets:{...editor.fields.media_assets}};
+  };
+  if (draft.kind === 'creative') uploadControls(parents.mediaSection);
   $('editor-title').tabIndex = -1; $('editor-title').focus();
 }
 function clearMediaPreview() {
@@ -1684,6 +1704,11 @@ function syncAdPreview() {
     text.textContent = value + (value && text.dataset.adCopy === 'cta_text' ? ' \u2192' : '');
     text.hidden = !value.trim();
   }
+  const type = copy.media_type, used = type === 'image' ? ['image'] : type === 'video' ? ['video','poster'] : ['image','video','poster'];
+  const mute = document.querySelector('.media-section .field-video_muted_by_default'); if (mute) mute.hidden = type !== 'video';
+  for (const tab of document.querySelectorAll('.media-section .media-tabs button[data-slot]')) tab.hidden = !used.includes(tab.dataset.slot);
+  const panes = [...document.querySelectorAll('.media-section .upload-layout[data-slot]')];
+  if (panes.length && panes.every(pane => pane.hidden || !used.includes(pane.dataset.slot))) document.querySelector('.media-section .media-tabs button[data-slot="' + used[0] + '"]')?.click();
   // The app shows square unless fullscreen is chosen.
   const fullscreen = copy.display_format === 'fullscreen';
   for (const screen of document.querySelectorAll('.ad-preview-screen')) screen.classList.toggle('fullscreen-format', fullscreen);
@@ -1695,25 +1720,38 @@ function showLocalMedia(file, slot, player) {
   if (slot === 'video') { media.muted = true; media.autoplay = true; media.loop = true; media.playsInline = true; }
   media.alt = file.name; player.append(media);
 }
-function uploadControls() {
-  const box = disclosure('Private draft media','Image, video and video cover','3 uploads');
-  box.append(node('p',editor.id ? 'Upload a file, then save the draft to attach it. Existing uploaded files are kept; replacing an attachment does not delete files.' :
+const MEDIA_SLOTS = {image:'image_url', video:'video_url', poster:'video_poster_image_url'};
+// The creative's current published file for a slot (the live record first, then the draft's copy).
+function publishedLink(slot) {
+  const record = editor?.target_id && catalog?.creatives.find(row => row.id === editor.target_id);
+  return record?.[MEDIA_SLOTS[slot]] || editor?.fields?.[MEDIA_SLOTS[slot]] || null;
+}
+// Which file a slot uses right now, in plain words.
+function mediaSource(slot) {
+  if (pendingMedia[slot]) return 'New file chosen. Save draft to upload it.';
+  if (editor.fields.media_assets[slot]) return editor.target_id ? 'New uploaded file. It replaces the published file when you publish.' : 'Uploaded file attached to this draft.';
+  if (publishedLink(slot)) return 'Using the published file. Upload a new file to replace it.';
+  return 'No file yet. Upload one below.';
+}
+function uploadControls(box) {
+  box.append(node('p',editor.id ? 'Upload a file, then save the draft to attach it.' :
     'Choose your files now. Save draft will upload and attach them.','field-help'));
-  const tabs = node('nav',undefined,'media-tabs'); tabs.setAttribute('aria-label','Private media slots');
+  const tabs = node('nav',undefined,'media-tabs'); tabs.setAttribute('aria-label','Media files');
   const zone = node('div',undefined,'draft-list'), slots = [], buttons = []; box.append(tabs);
   for (const [slot,title] of [['image','Creative image'],['video','Creative video'],['poster','Video cover image']]) {
     const wrap = node('div',undefined,'upload-layout'), id = 'upload-' + slot;
-    wrap.hidden = slot !== 'image'; slots.push(wrap);
-    const tab = node('button',title); tab.type = 'button'; tab.setAttribute('aria-pressed',String(slot === 'image'));
-    tab.onclick = () => { slots.forEach(pane => pane.hidden = pane !== wrap); buttons.forEach(button => button.setAttribute('aria-pressed',String(button === tab))); };
+    wrap.hidden = slot !== 'image'; wrap.dataset.slot = slot; slots.push(wrap);
+    const tab = node('button',title); tab.type = 'button'; tab.setAttribute('aria-pressed',String(slot === 'image')); tab.dataset.slot = slot;
+    tab.onclick = () => { slots.forEach(pane => pane.hidden = pane !== wrap); buttons.forEach(button => button.setAttribute('aria-pressed',String(button === tab))); autoPreview(wrap); };
     buttons.push(tab); tabs.append(tab);
     const label = node('label',title); label.htmlFor = id;
     const file = node('input'); file.id = id; file.type = 'file'; file.accept = slot === 'video' ? 'video/mp4' : 'image/jpeg,image/png,image/webp';
     file.disabled = false;
     const help = node('p',slot === 'video' ? 'MP4 \u00b7 up to 50 MB' : 'JPEG, PNG, WebP \u00b7 up to 10 MB','field-help');
-    const status = node('p',editor.fields.media_assets[slot] ? 'A private file is attached to this draft.' : 'No private file attached.','muted'); status.setAttribute('role','status');
+    const status = node('p',mediaSource(slot),'muted'); status.setAttribute('role','status');
     const progress = node('progress'); progress.max = 100; progress.value = 0; progress.hidden = true; progress.setAttribute('aria-label',title + ' upload progress');
-    const preview = node('button','Preview saved file','secondary'); preview.type = 'button'; preview.hidden = !editor.fields.media_assets[slot];
+    const preview = node('button','Show in preview','secondary'); preview.type = 'button';
+    preview.hidden = !editor.fields.media_assets[slot] && !(editor.target_id && publishedLink(slot));
     const removeSaved = node('button','Remove saved file','danger'); removeSaved.type = 'button'; removeSaved.hidden = !editor.fields.media_assets[slot];
     const {screen,media:player} = adPreviewScreen();
     const phone = node('div',undefined,'phone-frame ad-preview-frame'); phone.append(screen);
@@ -1740,12 +1778,36 @@ function uploadControls() {
       status.textContent = selectedFile.name + ' selected. Save draft to upload and attach it.';
       showLocalMedia(selectedFile,slot,player); syncAdPreview();
     };
-    preview.onclick = () => previewMedia(slot,preview,status,player);
+    preview.onclick = () => editor.fields.media_assets[slot] ? previewMedia(slot,preview,status,player) : publishedDraftPreview(slot,preview,status,player);
+    wrap.autoPreview = () => { if (!preview.hidden && !player.children.length && !dirty && !draftBusy) preview.click(); };
     removeSaved.onclick = () => removeSavedMedia(slot,removeSaved,preview,status,player);
-    controls.append(label,file,help,status,progress,preview,removeSaved,node('p','Preview frame','field-help'),devices,node('p','Draft text with saved media. The button is inactive and the 5 is a static sample. Native app layout may differ.','field-help'));
+    controls.append(label,file,help,status,progress,preview,removeSaved,node('p','Preview frame','field-help'),devices,node('p','Draft text with the current file. The button is inactive and the 5 is a static sample. Native app layout may differ.','field-help'));
     wrap.append(controls,phone); zone.append(wrap);
   }
-  box.append(zone); $('editor-fields').append(box); syncAdPreview();
+  box.append(zone); syncAdPreview();
+  autoPreview(slots.find(pane => !pane.hidden));
+}
+function autoPreview(pane) { pane?.autoPreview?.(); }
+// Show the creative's current published file in the draft preview (no ad display is recorded).
+async function publishedDraftPreview(slot,button,status,player) {
+  const original = publishedLink(slot);
+  if (!editor?.target_id || !original || !user || draftBusy) return;
+  const current = editor, run = generation, uid = user.uid;
+  const active = () => editor === current && generation === run && user?.uid === uid;
+  button.disabled = true; status.textContent = 'Loading the published file\u2026';
+  try {
+    const data = (await requestPublishedPreview({creative_id:current.target_id,slot})).data, url = new URL(data?.url);
+    if (!active()) return;
+    if (data.environment !== config.environment || data.creative_id !== current.target_id || data.slot !== slot ||
+        data.is_preview !== true || data.display_recorded !== false || !safeUrl(url.href) ||
+        url.origin + url.pathname !== original || !url.searchParams.has('X-Goog-Signature')) throw Error('Invalid preview');
+    const media = node(slot === 'video' ? 'video' : 'img');
+    media.src = url.href; media.referrerPolicy = 'no-referrer';
+    if (slot === 'video') { media.controls = true; media.muted = true; media.playsInline = true; } else media.alt = 'Published creative media';
+    player.replaceChildren(media); status.textContent = mediaSource(slot);
+  } catch (error) {
+    if (active()) status.textContent = 'The published file could not be shown' + (error?.code ? ' (' + String(error.code).replace(/^functions\//,'') + ')' : '') + '. ' + mediaSource(slot);
+  } finally { if (active()) button.disabled = false; }
 }
 async function removeSavedMedia(slot,removeButton,preview,status,player) {
   const assetId = editor?.fields?.media_assets?.[slot];
@@ -1760,8 +1822,9 @@ async function removeSavedMedia(slot,removeButton,preview,status,player) {
     const result = response.data;
     if (result.environment !== config.environment || !result.draft?.id || result.draft.id !== current.id) throw Error('Invalid removal response');
     editor = structuredClone(result.draft); editor.fields.media_assets ||= {}; dirty = false;
-    clearMediaPreview(); player.replaceChildren(); preview.hidden = true; removeButton.hidden = true;
-    status.textContent = 'Saved file removed. Save a new file only if you want to attach one.';
+    clearMediaPreview(); player.replaceChildren(); removeButton.hidden = true;
+    preview.hidden = !(editor.target_id && publishedLink(slot));
+    status.textContent = 'Uploaded file removed. ' + mediaSource(slot);
     invalidateReview(); mediaLock(false);
   } catch (error) {
     if (active()) status.textContent = 'The saved file could not be removed. Refresh the draft and try again.';
