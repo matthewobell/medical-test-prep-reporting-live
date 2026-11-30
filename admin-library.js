@@ -66,6 +66,16 @@ const labels = { name:'Name', sponsor_id:'Sponsor', campaign_id:'Campaign', enab
   headline:'Headline', body_text:'Body text', cta_text:'Button text', click_url:'Destination link', disclaimer_text:'Disclosure',
   media_type:'Media type', image_url:'Image link', video_url:'Video link', video_poster_image_url:'Video poster link',
   display_format:'Display format', video_muted_by_default:'Video muted by default' };
+// Targeting choices that match what the app sends when it asks for an ad.
+const PLACEMENTS = [['quiz_completion','End of quiz']];
+const EXAMS = [['emigs','EMIGS'],['fls','FLS'],['creog','CREOG']];
+const MODULE_COUNTS = {emigs:14, fls:13, creog:5};
+const MODULES = Object.fromEntries(EXAMS.map(([exam,label]) => [exam, Array.from({length:MODULE_COUNTS[exam]}, (_, index) =>
+  [exam + '-module-' + (index + 1), label + ' \u2014 Module ' + (index + 1) + (exam === 'emigs' && index >= 12 ? ' Final Assessment' : '')])]));
+function targetLabel(key, value) {
+  const list = key === 'placement' ? PLACEMENTS : key === 'exam' ? EXAMS : Object.values(MODULES).flat();
+  return list.find(([option]) => option === value)?.[1];
+}
 const fields = {
   sponsors:['name','enabled','logo_url'],
   campaigns:['name','sponsor_id','approved','enabled','start_at','end_at','platforms','placement','exam','module','exclusive','share_schedule','creative_overrides'],
@@ -209,7 +219,10 @@ function detailField(list,title,value,wide = false) {
 }
 function display(key, value) {
   if (key === 'display_format') return value === 'fullscreen' ? 'Fullscreen' : 'Square';
+  if (key === 'exam' && value == null) return 'All exams';
+  if (key === 'module' && value == null) return 'All modules';
   if (value == null) return 'Not set';
+  if (['placement','exam','module'].includes(key)) return targetLabel(key,value) ? targetLabel(key,value) + ' (' + value + ')' : String(value);
   if (['start_at','end_at'].includes(key)) {
     const when = new Date(value);
     return Number.isFinite(when.getTime()) ? localTime(value) : 'Invalid stored date';
@@ -218,7 +231,6 @@ function display(key, value) {
   if (key === 'campaign_id') return name('campaigns', value) + '\nID: ' + value;
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (key === 'platforms') return value.map(p => p === 'ios' ? 'iOS' : 'Android').join(', ') || 'None';
-  if (key === 'exam' || key === 'module') return value || 'Not set';
   return String(value);
 }
 function detail(row) {
@@ -1290,7 +1302,7 @@ function sectionStat() {
 }
 // Only the create buttons that belong to the section on screen.
 function createButtons() {
-  const show = archiveMode || section === 'media' ? [] : section === 'drafts' ? ['new-campaign','new-creative'] :
+  const show = archiveMode || section === 'media' || section === 'drafts' ? [] :
     ({campaigns:['new-campaign'],creatives:['new-creative'],sponsors:['new-sponsor']})[section] || [];
   for (const id of ['new-campaign','new-creative','new-sponsor']) $(id).hidden = !show.includes(id);
 }
@@ -1511,17 +1523,27 @@ function editField(parent, key, value, choices = null) {
       const wrap = node('label'); wrap.append(input,document.createTextNode(text)); control.append(wrap); return input;
     });
     read = () => inputs.filter(input => input.checked).map(input => input.value);
-  } else if (key === 'display_format') {
+  } else if (['placement','exam','module'].includes(key)) {
+    // Dropdowns use the exact values the app sends; blank exam or module means "all".
     control = node('select');
-    control.append(new Option('Square','square'),new Option('Fullscreen','fullscreen'));
-    control.value = value ?? 'square';
-    read = () => value == null && control.value === 'square' ? null : control.value;
-  } else if (choices || ['exclusive','video_muted_by_default','media_type'].includes(key)) {
-    control = node('select'); control.append(new Option('Not set',''));
+    control.append(new Option(({placement:'Choose a placement',exam:'All exams',module:'All modules'})[key],''));
+    if (key === 'module') for (const [exam,label] of EXAMS) {
+      const group = node('optgroup'); group.label = label; group.dataset.exam = exam;
+      for (const [option,text] of MODULES[exam]) group.append(new Option(text,option));
+      control.append(group);
+    } else for (const [option,text] of key === 'placement' ? PLACEMENTS : EXAMS) control.append(new Option(text,option));
+    if (value != null && !Array.from(control.options).some(option => option.value === String(value))) control.append(new Option(String(value) + ' (not used by the app)',String(value)));
+    control.value = value == null ? '' : String(value);
+    read = () => control.value === '' ? null : control.value;
+  } else if (choices || ['exclusive','video_muted_by_default','media_type','display_format'].includes(key)) {
+    control = node('select');
+    control.append(new Option(({media_type:'Choose a media type',display_format:'Choose a display format'})[key] || 'Not set',''));
+    if (key === 'display_format') choices = [['square','Square'],['fullscreen','Fullscreen']];
     const options = choices || (key === 'media_type' ? [['image','Image'],['video','Video']] : [['true','Yes'],['false','No']]);
     for (const [option,text] of options) control.append(new Option(text,option));
     if (value != null && !Array.from(control.options).some(option => option.value === String(value))) control.append(new Option(String(value) + ' (not in current catalog)',String(value)));
-    control.value = value == null ? '' : String(value);
+    // Video is muted by default unless someone chooses otherwise.
+    control.value = value == null ? (key === 'video_muted_by_default' ? 'true' : '') : String(value);
     read = () => control.value === '' ? null : ['exclusive','video_muted_by_default'].includes(key) ? control.value === 'true' : control.value;
   } else {
     control = node(['body_text','disclaimer_text'].includes(key) ? 'textarea' : 'input');
@@ -1540,7 +1562,18 @@ function editField(parent, key, value, choices = null) {
   }
   if (!control.id) control.id = id;
   box.append(control); parent.append(box);
+  if (key === 'module') linkExamAndModule(parent);
   return read;
+}
+// Show only the chosen exam's modules; clear a module that belongs to a different exam.
+function linkExamAndModule(parent) {
+  const exam = parent.querySelector(':scope > .field-exam select'), module = parent.querySelector(':scope > .field-module select');
+  if (!exam || !module) return;
+  const filter = () => {
+    for (const group of module.querySelectorAll('optgroup')) { const on = !exam.value || group.dataset.exam === exam.value; group.hidden = !on; group.disabled = !on; }
+    if (module.selectedOptions[0]?.parentElement?.disabled) module.value = '';
+  };
+  exam.addEventListener('change',filter); filter();
 }
 function editList(parent, key, values) {
   const box = node('fieldset',undefined,'wide'); box.append(node('legend',labels[key]));
@@ -1651,8 +1684,9 @@ function syncAdPreview() {
     text.textContent = value + (value && text.dataset.adCopy === 'cta_text' ? ' \u2192' : '');
     text.hidden = !value.trim();
   }
-  const format = copy.display_format === 'square' ? 'square' : 'fullscreen';
-  for (const screen of document.querySelectorAll('.ad-preview-screen')) screen.classList.toggle('square-format', format === 'square');
+  // The app shows square unless fullscreen is chosen.
+  const fullscreen = copy.display_format === 'fullscreen';
+  for (const screen of document.querySelectorAll('.ad-preview-screen')) screen.classList.toggle('fullscreen-format', fullscreen);
 }
 function showLocalMedia(file, slot, player) {
   if (localPreviewUrls[slot]) URL.revokeObjectURL(localPreviewUrls[slot]);
@@ -1800,7 +1834,7 @@ async function previewMedia(slot,button,status,player) {
     url.searchParams.set('draft_id',current.id); url.searchParams.set('slot',slot);
     const response = await fetch(url,{headers:{Authorization:'Bearer ' + token,'X-Firebase-AppCheck':attestation.token},cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer'});
     if (!active()) return;
-    if (!response.ok) throw Error('Preview unavailable');
+    if (!response.ok) throw Object.assign(Error('Preview unavailable'),{status:response.status});
     const blob = await response.blob(); if (!active()) return;
     const allowed = slot === 'video' ? ['video/mp4'] : ['image/jpeg','image/png','image/webp'];
     if (!allowed.includes(blob.type) || blob.size > (slot === 'video' ? 50 : 10)*1024*1024) throw Error('Invalid media');
@@ -1811,8 +1845,9 @@ async function previewMedia(slot,button,status,player) {
     element.dataset.draftPreview = '';
     if (slot === 'video') { element.controls = true; element.muted = true; element.playsInline = true; } else element.alt = 'Private creative preview';
     player.replaceChildren(element); status.textContent = 'Private preview loaded. This does not serve an ad or record an impression.';
-  } catch {
-    if (active()) status.textContent = 'Preview could not load. Check your connection and staff access, then try again.';
+  } catch (error) {
+    if (active()) status.textContent = 'Preview could not load (' + (error?.status ? 'server answered ' + error.status :
+      error?.message === 'Invalid media' ? 'unsupported file' : 'the preview service could not be reached') + '). Refresh the library and try again.';
   } finally { if (active()) mediaLock(false); }
 }
 
