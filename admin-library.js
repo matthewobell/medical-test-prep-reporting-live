@@ -60,12 +60,16 @@ const PAGE_SIZE = 25;
 let visibleCount = PAGE_SIZE;
 let emailLink = isSignInWithEmailLink(auth, window.location.href) ? window.location.href : '';
 const labels = { name:'Name', sponsor_id:'Sponsor', campaign_id:'Campaign', enabled:'Enabled', approved:'Approved',
-  logo_url:'Logo', placement:'Placement', exam:'Exam', module:'Module', start_at:'Starts (inclusive)', end_at:'Ends (exclusive)',
+  logo_url:'Logo', logo_on_white:'Logo on white background', placement:'Placement', exam:'Exam', module:'Module', start_at:'Starts (inclusive)', end_at:'Ends (exclusive)',
   platforms:'Platforms', exclusive:'Exclusive booking', share_schedule:'Campaign exposure share schedule',
   creative_overrides:'Exam/module creative overrides', rotation_weight:'Creative rotation weight', eyebrow_text:'Eyebrow text',
   headline:'Headline', body_text:'Body text', cta_text:'Button text', click_url:'Destination link', disclaimer_text:'Disclosure',
   media_type:'Media type', image_url:'Image link', video_url:'Video link', video_poster_image_url:'Video poster link',
-  display_format:'Display format', video_muted_by_default:'Video muted by default' };
+  display_format:'Display format', video_muted_by_default:'Video muted by default',
+  button_color:'Button colour', warning_title:'Boxed warning title', warning_text:'Boxed warning text',
+  safety_link_text:'Safety button text', safety_link_url:'Safety information link' };
+const SAFETY_DEFAULT = 'Tap here for Important Safety Information and Full Prescribing Information';
+const BUTTON_DEFAULT = '#2C426A';
 // Targeting choices that match what the app sends when it asks for an ad.
 const PLACEMENTS = [['quiz_completion','End of quiz']];
 const EXAMS = [['emigs','EMIGS'],['fls','FLS'],['creog','CREOG']];
@@ -76,9 +80,9 @@ function targetLabel(key, value) {
   return list.find(([option]) => option === value)?.[1];
 }
 const fields = {
-  sponsors:['name','enabled','logo_url'],
+  sponsors:['name','enabled','logo_url','logo_on_white'],
   campaigns:['name','sponsor_id','approved','enabled','start_at','end_at','platforms','placement','exam','module','exclusive','share_schedule','creative_overrides'],
-  creatives:['name','campaign_id','approved','enabled','start_at','end_at','platforms','rotation_weight','eyebrow_text','headline','body_text','cta_text','click_url','disclaimer_text','display_format','media_type','image_url','video_url','video_poster_image_url','video_muted_by_default']
+  creatives:['name','campaign_id','approved','enabled','start_at','end_at','platforms','rotation_weight','eyebrow_text','headline','body_text','cta_text','click_url','disclaimer_text','display_format','media_type','image_url','video_url','video_poster_image_url','video_muted_by_default','button_color','warning_title','warning_text','safety_link_text','safety_link_url']
 };
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -155,7 +159,7 @@ function validateLibrary(data) {
         const value = row[key];
         if (value == null) continue;
         if (key.endsWith('_url') && (typeof value !== 'string' || !safeUrl(value))) throw Error('Invalid link');
-        if (['enabled','approved','exclusive','video_muted_by_default'].includes(key)) {
+        if (['enabled','approved','exclusive','video_muted_by_default','logo_on_white'].includes(key)) {
           if (typeof value !== 'boolean') throw Error('Invalid flag');
         } else if (key === 'rotation_weight') {
           if (!Number.isSafeInteger(value) || value < 0) throw Error('Invalid weight');
@@ -220,6 +224,7 @@ function detailField(list,title,value,wide = false) {
 }
 function display(key, value) {
   if (key === 'display_format') return value === 'fullscreen' ? 'Fullscreen' : 'Square';
+  if (key === 'logo_on_white') return value === false ? 'No (logo sits on the ad background)' : 'Yes';
   if (key === 'exam' && value == null) return 'All exams';
   if (key === 'module' && value == null) return 'All modules';
   if (value == null) return 'Not set';
@@ -252,7 +257,7 @@ function detail(row) {
   ] : section === 'creatives' ? [
     ['Overview',['name','campaign_id','approved','enabled','rotation_weight']],
     ['Schedule',['start_at','end_at']],['Targeting',['platforms']],
-    ['Content',['eyebrow_text','headline','body_text','cta_text','click_url','disclaimer_text']],
+    ['Content',['eyebrow_text','headline','body_text','cta_text','click_url','button_color','disclaimer_text','warning_title','warning_text','safety_link_text','safety_link_url']],
     ['Media',['display_format','media_type','image_url','video_url','video_poster_image_url','video_muted_by_default']]
   ] : [['Overview',fields[section]]];
   if (!groups.some(([title]) => title === detailTab)) detailTab = 'Overview';
@@ -1023,15 +1028,19 @@ function sponsorEditPanel(row) {
   logoInput.type = 'file'; logoInput.accept = LOGO_TYPES.join(','); logoImage.hidden = true; logoImage.alt = 'New logo preview';
   nameInput.value = row.name;
   nameLabel.append(nameInput); logoLabel.append(logoInput,node('small','JPEG, PNG or WebP \u00b7 up to 2 MB. Leave empty to keep the current logo.','field-help'),logoImage);
+  // Whether the logo sits on a white card in the ad (the default) or directly on the navy background.
+  const whiteLabel = node('label',undefined,'checkbox-line'), whiteInput = node('input'), onWhite = row.logo_on_white !== false;
+  whiteInput.type = 'checkbox'; whiteInput.checked = onWhite;
+  whiteLabel.append(whiteInput,document.createTextNode(' Show the logo on a white background'));
   let uploaded = null;
   const status = node('p'); status.setAttribute('role','status');
   const review = node('button','Review changes'); review.type = 'submit';
   const cancel = node('button','Cancel','related'); cancel.type = 'button';
   const summary = node('div');
-  form.append(nameLabel,logoLabel,review,cancel,status,summary); panel.append(form); $('details').append(panel);
+  form.append(nameLabel,logoLabel,whiteLabel,review,cancel,status,summary); panel.append(form); $('details').append(panel);
   let busy = false, ticket = 0;
   cancel.onclick = () => { ++ticket; panel.remove(); };
-  nameInput.oninput = () => { ++ticket; summary.replaceChildren(); status.textContent = ''; };
+  nameInput.oninput = whiteInput.onchange = () => { ++ticket; summary.replaceChildren(); status.textContent = ''; };
   logoInput.onchange = () => {
     ++ticket; uploaded = null; summary.replaceChildren();
     const file = logoInput.files?.[0]; showLocalLogo(file,logoImage);
@@ -1039,8 +1048,8 @@ function sponsorEditPanel(row) {
   };
   form.onsubmit = async event => {
     event.preventDefault(); if (busy || !form.reportValidity()) return;
-    const file = logoInput.files?.[0], name = nameInput.value.trim();
-    if (name === row.name && !file) { status.textContent = 'Change the name or choose a new logo to continue.'; return; }
+    const file = logoInput.files?.[0], name = nameInput.value.trim(), white = whiteInput.checked;
+    if (name === row.name && !file && white === onWhite) { status.textContent = 'Change the name, logo, or logo background to continue.'; return; }
     if (file && logoProblem(file)) { status.textContent = logoProblem(file); return; }
     const run = generation, uid = user.uid, id = row.id, current = ++ticket;
     const active = () => generation === run && user?.uid === uid && panel.isConnected &&
@@ -1049,20 +1058,21 @@ function sponsorEditPanel(row) {
     try {
       if (file && !uploaded) uploaded = await uploadLogo(file,status);
       if (!active()) return;
-      const fields = {name, ...(file ? {logo_asset_id:uploaded} : {})};
+      const fields = {name, ...(file ? {logo_asset_id:uploaded} : {}), ...(white !== onWhite ? {logo_on_white:white} : {})};
       status.textContent = 'Preparing sponsor review...';
       const prepared = (await requestSponsorEdit({action:'prepare',target_id:id,fields})).data;
       if (!active()) return;
       if (prepared?.environment !== config.environment || prepared.target_id !== id ||
           !/^[0-9a-f]{64}$/.test(prepared.confirmation || '') || prepared.after?.name !== name ||
           (file ? !isUploadedLogo(prepared.after?.logo_url) : prepared.after?.logo_url !== row.logo_url) ||
-          prepared.after?.enabled !== row.enabled) throw Error('Invalid review');
+          prepared.after?.enabled !== row.enabled || (prepared.after?.logo_on_white ?? true) !== white) throw Error('Invalid review');
       summary.append(node('p','Name: ' + (name === row.name ? name + ' (unchanged)' : row.name + ' \u2192 ' + name)),
         node('p','Logo: ' + (file ? 'replaced with ' + file.name : 'unchanged')),
+        node('p','White background behind logo: ' + (white ? 'Yes' : 'No') + (white === onWhite ? ' (unchanged)' : '')),
         node('p','Enabled remains ' + (row.enabled ? 'Yes' : 'No') + '.'));
       const confirm = node('button','Confirm sponsor changes'); confirm.type = 'button'; summary.append(confirm);
       confirm.onclick = async () => {
-        if (busy || !active() || name !== nameInput.value.trim() || file !== logoInput.files?.[0]) return;
+        if (busy || !active() || name !== nameInput.value.trim() || file !== logoInput.files?.[0] || white !== whiteInput.checked) return;
         busy = true; confirm.disabled = review.disabled = cancel.disabled = true; status.textContent = 'Saving sponsor changes...';
         try {
           const receipt = (await requestSponsorEdit({action:'update',target_id:id,fields,confirmation:prepared.confirmation})).data;
@@ -1098,7 +1108,7 @@ function openSponsorCreate() {
   const bytes = new Uint8Array(16); window.crypto.getRandomValues(bytes);
   sponsorCreate = {request_id:Array.from(bytes,value => value.toString(16).padStart(2,'0')).join(''),prepared:null};
   ++sponsorCreateTicket; sponsorCreateLock(false);
-  $('sponsor-create-name').value = ''; $('sponsor-create-logo').value = ''; showLocalLogo(null,$('sponsor-create-logo-preview'));
+  $('sponsor-create-name').value = ''; $('sponsor-create-logo').value = ''; $('sponsor-create-logo-white').checked = true; showLocalLogo(null,$('sponsor-create-logo-preview'));
   $('sponsor-create-status').textContent = '';
   $('sponsor-create-summary').replaceChildren(); $('sponsor-create-summary').hidden = true;
   $('sponsor-create').hidden = false; $('sponsor-create').scrollIntoView?.({block:'start'}); $('sponsor-create-name').focus();
@@ -1114,7 +1124,7 @@ async function createSponsor(confirming = false) {
   if (logoProblem(file)) { $('sponsor-create-status').textContent = logoProblem(file); return; }
   // The logo uploads once per chosen file; the review and creation both use that upload.
   if (current.logoFile !== file) { current.logoFile = file; current.logoId = null; }
-  const values = {name, logo_asset_id:current.logoId};
+  const values = {name, logo_asset_id:current.logoId, logo_on_white:$('sponsor-create-logo-white').checked};
   if (confirming && (!current.prepared || JSON.stringify(current.prepared.fields) !== JSON.stringify(values))) {
     sponsorCreateInvalidate(); return;
   }
@@ -1144,7 +1154,7 @@ async function createSponsor(confirming = false) {
     }
     if (data?.environment !== config.environment || data.enabled !== false || !/^sponsor-[0-9a-f]{64}$/.test(data.new_target_id || '') ||
         !/^[0-9a-f]{64}$/.test(data.confirmation || '') || data.sponsor?.enabled !== false ||
-        data.sponsor.name !== values.name || !isUploadedLogo(data.sponsor.logo_url) ||
+        data.sponsor.name !== values.name || !isUploadedLogo(data.sponsor.logo_url) || data.sponsor.logo_on_white !== values.logo_on_white ||
         !Array.isArray(data.warnings) || data.warnings.length > 10 || data.warnings.some(v => typeof v !== 'string' || v.length > 1000)) throw Error('Invalid sponsor summary');
     current.prepared = {fields:values,confirmation:data.confirmation,target_id:data.new_target_id};
     sponsorCreateLock(false);
@@ -1591,6 +1601,16 @@ function editField(parent, key, value, choices = null) {
       const wrap = node('label'); wrap.append(input,document.createTextNode(text)); control.append(wrap); return input;
     });
     read = () => inputs.filter(input => input.checked).map(input => input.value);
+  } else if (key === 'button_color') {
+    // A brand colour for the main button; blank uses the standard navy.
+    control = node('div',undefined,'colour-field'); control.id = id;
+    const picker = node('input'), text = node('input');
+    picker.type = 'color'; picker.value = value || BUTTON_DEFAULT; picker.setAttribute('aria-label','Pick button colour');
+    text.maxLength = 7; text.placeholder = BUTTON_DEFAULT + ' (standard)'; text.value = value || ''; text.setAttribute('aria-label','Button colour code');
+    picker.oninput = () => { text.value = picker.value.toUpperCase(); };
+    text.oninput = () => { if (/^#[0-9a-f]{6}$/i.test(text.value)) picker.value = text.value; };
+    control.append(picker,text);
+    read = () => text.value.trim() ? text.value.trim().toUpperCase() : null;
   } else if (key === 'module' && parent.classList.contains('targeting-grid')) {
     // Campaigns can target several modules of one exam. Nothing ticked means all modules.
     box.classList.add('wide');
@@ -1631,7 +1651,7 @@ function editField(parent, key, value, choices = null) {
     control.value = value == null ? (key === 'video_muted_by_default' ? 'true' : '') : String(value);
     read = () => control.value === '' ? null : ['exclusive','video_muted_by_default'].includes(key) ? control.value === 'true' : control.value;
   } else {
-    control = node(['body_text','disclaimer_text'].includes(key) ? 'textarea' : 'input');
+    control = node(['body_text','disclaimer_text','warning_text'].includes(key) ? 'textarea' : 'input');
     if (['start_at','end_at'].includes(key)) {
       control.type = 'datetime-local'; control.step = '0.001'; control.value = localDate(value);
       const original = control.value;
@@ -1737,11 +1757,22 @@ function openEditor(draft) {
   } else {
     grid.append(node('p','Rotation weight applies within a campaign, not to its exposure share.','wide field-help'));
     for (const [title,subtitle,keys] of [
-      ['Copy','Headline, body, button and link',['eyebrow_text','headline','body_text','disclaimer_text','cta_text','click_url']]
+      ['Copy','Headline, body, button and link',['eyebrow_text','headline','body_text','disclaimer_text','cta_text','click_url']],
+      ['Button and safety information','Button colour, boxed warning or safety link',['button_color','warning_title','warning_text','safety_link_text','safety_link_url']]
     ]) {
       const panel = disclosure(title,subtitle,keys.length + ' fields');
       const content = node('div',undefined,'field-grid'); panel.append(content); root.append(panel);
       for (const key of keys) parents[key] = content;
+      if (keys.includes('warning_title')) {
+        // The bottom of the ad shows nothing, a boxed warning, or a safety-information button.
+        panel.classList.add('safety-section');
+        const box = node('div',undefined,'editor-field wide'), label = node('label','Bottom of the ad'), choose = node('select');
+        choose.id = 'safety-mode'; label.htmlFor = choose.id;
+        choose.append(new Option('Nothing','none'),new Option('Boxed warning','warning'),new Option('Safety information button','safety'));
+        const f = draft.fields;
+        choose.value = f.warning_title || f.warning_text ? 'warning' : f.safety_link_url || f.safety_link_text ? 'safety' : 'none';
+        box.append(label,choose); content.append(box);
+      }
     }
     const media = disclosure('Media','Format, type and files','');
     media.classList.add('media-section'); media.open = true;
@@ -1761,6 +1792,10 @@ function openEditor(draft) {
   editorRead = () => {
     const values = Object.fromEntries(readers.map(([key,read]) => [key,read()]));
     if (editor.kind !== 'creative') return values;
+    // Only the chosen bottom section is kept: a boxed warning or a safety link, never both.
+    const mode = $('safety-mode')?.value || 'none';
+    if (mode !== 'warning') values.warning_title = values.warning_text = null;
+    if (mode !== 'safety') values.safety_link_text = values.safety_link_url = null;
     // One source per media slot: an uploaded file replaces the published link, and
     // links for slots the chosen media type does not use are cleared.
     const used = values.media_type === 'image' ? ['image'] : values.media_type === 'video' ? ['video','poster'] : null;
@@ -1786,28 +1821,68 @@ function disclosure(title,subtitle,count) {
   summary.append(heading,node('span',count,'disclosure-count')); box.append(summary); return box;
 }
 function adPreviewScreen() {
+  // Mirrors the app: "Supported by", sponsor card, media card, body, main button, Keep Learning, bottom section.
   const screen = node('div',undefined,'phone-screen ad-preview-screen');
   const ad = node('div',undefined,'ad-preview');
-  ad.append(node('span','5','ad-preview-counter'));
-  for (const [field,tag] of [['eyebrow_text','p'],['headline','h3']]) {
-    const text = node(tag,undefined,'ad-preview-' + field); text.dataset.adCopy = field; ad.append(text);
-  }
+  ad.append(node('span','5','ad-preview-counter'),node('p','Supported by','ad-preview-supported'));
+  const sponsor = node('div',undefined,'ad-preview-sponsor'); sponsor.dataset.adSponsor = '';
   const media = node('div',undefined,'ad-preview-media');
   media.setAttribute('aria-label','Saved creative media');
-  ad.append(media);
-  for (const field of ['body_text','cta_text','disclaimer_text']) {
-    const text = node('p',undefined,'ad-preview-' + field); text.dataset.adCopy = field; ad.append(text);
-  }
+  const body = node('p',undefined,'ad-preview-body_text'); body.dataset.adCopy = 'body_text';
+  const cta = node('p',undefined,'ad-preview-cta_text'); cta.dataset.adCopy = 'cta_text';
+  const keep = node('p','Keep Learning','ad-preview-keep');
+  const warning = node('div',undefined,'ad-preview-warning'); warning.dataset.adWarning = '';
+  warning.append(node('strong'),node('span'));
+  const safety = node('div',undefined,'ad-preview-safety'); safety.dataset.adSafety = '';
+  ad.append(sponsor,media,body,cta,keep,warning,safety);
   screen.append(ad); return {screen,media};
+}
+// The parent campaign's sponsor: its name, and its uploaded logo once loaded.
+let previewSponsor = {id:null,name:'',logo:null};
+async function loadPreviewSponsor(campaignId) {
+  const campaign = catalog?.campaigns.find(row => row.id === campaignId);
+  const sponsor = campaign && catalog.sponsors.find(row => row.id === campaign.sponsor_id);
+  if (!sponsor) { previewSponsor = {id:null,name:'',logo:null}; return; }
+  if (previewSponsor.id === sponsor.id) return;
+  previewSponsor = {id:sponsor.id,name:sponsor.name || '',logo:null,onWhite:sponsor.logo_on_white !== false};
+  if (!isUploadedLogo(sponsor.logo_url)) { if (sponsor.logo_url && safeUrl(sponsor.logo_url)) previewSponsor.logo = sponsor.logo_url; return; }
+  try {
+    const data = (await requestPublishedPreview({sponsor_id:sponsor.id})).data, url = new URL(data?.url);
+    if (previewSponsor.id === sponsor.id && data.sponsor_id === sponsor.id && url.origin + url.pathname === sponsor.logo_url) previewSponsor.logo = url.href;
+  } catch { /* The sponsor name is shown instead. */ }
+  if (previewSponsor.id === sponsor.id) syncAdPreview();
 }
 function syncAdPreview() {
   if (editor?.kind !== 'creative') return;
   const copy = editorRead();
   for (const text of document.querySelectorAll('[data-ad-copy]')) {
     const value = copy[text.dataset.adCopy] || '';
-    text.textContent = value + (value && text.dataset.adCopy === 'cta_text' ? ' \u2192' : '');
+    text.textContent = value;
     text.hidden = !value.trim();
+    if (text.dataset.adCopy === 'cta_text') text.style.background = /^#[0-9a-f]{6}$/i.test(copy.button_color || '') ? copy.button_color : BUTTON_DEFAULT;
   }
+  loadPreviewSponsor(copy.campaign_id);
+  for (const card of document.querySelectorAll('[data-ad-sponsor]')) {
+    card.classList.toggle('no-card', previewSponsor.onWhite === false);
+    if (previewSponsor.logo) {
+      if (card.querySelector('img')?.src !== previewSponsor.logo) {
+        const image = node('img'); image.src = previewSponsor.logo; image.alt = previewSponsor.name + ' logo'; image.referrerPolicy = 'no-referrer';
+        card.replaceChildren(image);
+      }
+    } else card.replaceChildren(node('span',previewSponsor.name || 'Sponsor logo'));
+  }
+  for (const box of document.querySelectorAll('[data-ad-warning]')) {
+    box.hidden = !(copy.warning_title || copy.warning_text);
+    box.children[0].textContent = copy.warning_title || ''; box.children[1].textContent = copy.warning_text || '';
+  }
+  for (const box of document.querySelectorAll('[data-ad-safety]')) {
+    box.hidden = !copy.safety_link_url && !copy.safety_link_text;
+    box.textContent = copy.safety_link_text || SAFETY_DEFAULT;
+  }
+  const mode = $('safety-mode')?.value || 'none';
+  for (const key of ['warning_title','warning_text']) { const field = document.querySelector('.safety-section .field-' + key); if (field) field.hidden = mode !== 'warning'; }
+  for (const key of ['safety_link_text','safety_link_url']) { const field = document.querySelector('.safety-section .field-' + key); if (field) field.hidden = mode !== 'safety'; }
+  const safetyText = document.querySelector('.safety-section .field-safety_link_text input'); if (safetyText) safetyText.placeholder = SAFETY_DEFAULT;
   const type = copy.media_type, used = type === 'image' ? ['image'] : type === 'video' ? ['video','poster'] : ['image','video','poster'];
   const mute = document.querySelector('.media-section .field-video_muted_by_default'); if (mute) mute.hidden = type !== 'video';
   for (const tab of document.querySelectorAll('.media-section .media-tabs button[data-slot]')) tab.hidden = !used.includes(tab.dataset.slot);
