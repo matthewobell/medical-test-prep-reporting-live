@@ -60,7 +60,7 @@ const PAGE_SIZE = 25;
 let visibleCount = PAGE_SIZE;
 let emailLink = isSignInWithEmailLink(auth, window.location.href) ? window.location.href : '';
 const labels = { name:'Name', sponsor_id:'Sponsor', campaign_id:'Campaign', enabled:'Enabled', approved:'Approved',
-  logo_url:'Logo', logo_on_white:'Logo on white background', placement:'Placement', exam:'Exam', module:'Module', start_at:'Starts (inclusive)', end_at:'Ends (exclusive)',
+  logo_url:'Logo', logo_on_white:'Logo background card', logo_background:'Logo background colour', placement:'Placement', exam:'Exam', module:'Module', start_at:'Starts (inclusive)', end_at:'Ends (exclusive)',
   platforms:'Platforms', exclusive:'Exclusive booking', share_schedule:'Campaign exposure share schedule',
   creative_overrides:'Exam/module creative overrides', rotation_weight:'Creative rotation weight', eyebrow_text:'Eyebrow text',
   headline:'Headline', body_text:'Body text', cta_text:'Button text', click_url:'Destination link', disclaimer_text:'Disclosure',
@@ -80,7 +80,7 @@ function targetLabel(key, value) {
   return list.find(([option]) => option === value)?.[1];
 }
 const fields = {
-  sponsors:['name','enabled','logo_url','logo_on_white'],
+  sponsors:['name','enabled','logo_url','logo_on_white','logo_background'],
   campaigns:['name','sponsor_id','approved','enabled','start_at','end_at','platforms','placement','exam','module','exclusive','share_schedule','creative_overrides'],
   creatives:['name','campaign_id','approved','enabled','start_at','end_at','platforms','rotation_weight','eyebrow_text','headline','body_text','cta_text','click_url','disclaimer_text','display_format','media_type','image_url','video_url','video_poster_image_url','video_muted_by_default','button_color','warning_title','warning_text','safety_link_text','safety_link_url']
 };
@@ -224,7 +224,8 @@ function detailField(list,title,value,wide = false) {
 }
 function display(key, value) {
   if (key === 'display_format') return value === 'fullscreen' ? 'Fullscreen' : 'Square';
-  if (key === 'logo_on_white') return value === false ? 'No (logo sits on the ad background)' : 'Yes';
+  if (key === 'logo_on_white') return value === false ? 'Off (logo sits on the ad background)' : 'On';
+  if (key === 'logo_background') return value || '#FFFFFF (white)';
   if (key === 'exam' && value == null) return 'All exams';
   if (key === 'module' && value == null) return 'All modules';
   if (value == null) return 'Not set';
@@ -970,6 +971,16 @@ function sponsorCreateLock(busy) {
   $('sponsor-create-review').disabled = busy;
   $('sponsor-create-close').disabled = busy;
 }
+// A colour picker plus a typed colour code (e.g. #F4F1EA) that stay in step.
+function colourPair(initial, label) {
+  const wrap = node('span',undefined,'colour-field'), picker = node('input'), text = node('input');
+  picker.type = 'color'; picker.value = initial; picker.setAttribute('aria-label',label + ' picker');
+  text.maxLength = 7; text.value = initial; text.setAttribute('aria-label',label + ' code');
+  picker.oninput = () => { text.value = picker.value.toUpperCase(); text.dispatchEvent(new Event('input',{bubbles:true})); };
+  text.oninput = () => { if (/^#[0-9a-f]{6}$/i.test(text.value)) picker.value = text.value; };
+  wrap.append(picker,text);
+  return {wrap, read:() => text.value.trim().toUpperCase(), valid:() => /^#[0-9A-F]{6}$/i.test(text.value.trim())};
+}
 // Sponsor logos are uploaded files, copied into delivery storage when the sponsor is saved.
 const LOGO_TYPES = ['image/jpeg','image/png','image/webp'], LOGO_LIMIT = 2 * 1024 * 1024;
 function isUploadedLogo(value) { return typeof value === 'string' && value.startsWith(config.publishedMediaPrefix + 'published/'); }
@@ -1031,16 +1042,19 @@ function sponsorEditPanel(row) {
   // Whether the logo sits on a white card in the ad (the default) or directly on the navy background.
   const whiteLabel = node('label',undefined,'checkbox-line'), whiteInput = node('input'), onWhite = row.logo_on_white !== false;
   whiteInput.type = 'checkbox'; whiteInput.checked = onWhite;
-  whiteLabel.append(whiteInput,document.createTextNode(' Show the logo on a white background'));
+  whiteLabel.append(whiteInput,document.createTextNode(' Show a background card behind the logo'));
+  const startColour = row.logo_background || '#FFFFFF', colour = colourPair(startColour,'Logo background colour');
+  const colourLabel = node('label','Logo background colour'); colourLabel.append(colour.wrap); colourLabel.hidden = !onWhite;
+  whiteInput.addEventListener('change',() => { colourLabel.hidden = !whiteInput.checked; });
   let uploaded = null;
   const status = node('p'); status.setAttribute('role','status');
   const review = node('button','Review changes'); review.type = 'submit';
   const cancel = node('button','Cancel','related'); cancel.type = 'button';
   const summary = node('div');
-  form.append(nameLabel,logoLabel,whiteLabel,review,cancel,status,summary); panel.append(form); $('details').append(panel);
+  form.append(nameLabel,logoLabel,whiteLabel,colourLabel,review,cancel,status,summary); panel.append(form); $('details').append(panel);
   let busy = false, ticket = 0;
   cancel.onclick = () => { ++ticket; panel.remove(); };
-  nameInput.oninput = whiteInput.onchange = () => { ++ticket; summary.replaceChildren(); status.textContent = ''; };
+  nameInput.oninput = whiteInput.onchange = colour.wrap.oninput = () => { ++ticket; summary.replaceChildren(); status.textContent = ''; };
   logoInput.onchange = () => {
     ++ticket; uploaded = null; summary.replaceChildren();
     const file = logoInput.files?.[0]; showLocalLogo(file,logoImage);
@@ -1049,7 +1063,9 @@ function sponsorEditPanel(row) {
   form.onsubmit = async event => {
     event.preventDefault(); if (busy || !form.reportValidity()) return;
     const file = logoInput.files?.[0], name = nameInput.value.trim(), white = whiteInput.checked;
-    if (name === row.name && !file && white === onWhite) { status.textContent = 'Change the name, logo, or logo background to continue.'; return; }
+    if (white && !colour.valid()) { status.textContent = 'Enter a background colour like #FFFFFF.'; return; }
+    const bg = white ? colour.read() : startColour, bgChanged = white && bg !== startColour;
+    if (name === row.name && !file && white === onWhite && !bgChanged) { status.textContent = 'Change the name, logo, or logo background to continue.'; return; }
     if (file && logoProblem(file)) { status.textContent = logoProblem(file); return; }
     const run = generation, uid = user.uid, id = row.id, current = ++ticket;
     const active = () => generation === run && user?.uid === uid && panel.isConnected &&
@@ -1058,21 +1074,23 @@ function sponsorEditPanel(row) {
     try {
       if (file && !uploaded) uploaded = await uploadLogo(file,status);
       if (!active()) return;
-      const fields = {name, ...(file ? {logo_asset_id:uploaded} : {}), ...(white !== onWhite ? {logo_on_white:white} : {})};
+      const fields = {name, ...(file ? {logo_asset_id:uploaded} : {}), ...(white !== onWhite ? {logo_on_white:white} : {}), ...(bgChanged ? {logo_background:bg} : {})};
       status.textContent = 'Preparing sponsor review...';
       const prepared = (await requestSponsorEdit({action:'prepare',target_id:id,fields})).data;
       if (!active()) return;
       if (prepared?.environment !== config.environment || prepared.target_id !== id ||
           !/^[0-9a-f]{64}$/.test(prepared.confirmation || '') || prepared.after?.name !== name ||
           (file ? !isUploadedLogo(prepared.after?.logo_url) : prepared.after?.logo_url !== row.logo_url) ||
-          prepared.after?.enabled !== row.enabled || (prepared.after?.logo_on_white ?? true) !== white) throw Error('Invalid review');
+          prepared.after?.enabled !== row.enabled || (prepared.after?.logo_on_white ?? true) !== white ||
+          (bgChanged && prepared.after?.logo_background !== bg)) throw Error('Invalid review');
       summary.append(node('p','Name: ' + (name === row.name ? name + ' (unchanged)' : row.name + ' \u2192 ' + name)),
         node('p','Logo: ' + (file ? 'replaced with ' + file.name : 'unchanged')),
-        node('p','White background behind logo: ' + (white ? 'Yes' : 'No') + (white === onWhite ? ' (unchanged)' : '')),
+        node('p','Background card behind logo: ' + (white ? 'On, ' + bg : 'Off') + (white === onWhite && !bgChanged ? ' (unchanged)' : '')),
         node('p','Enabled remains ' + (row.enabled ? 'Yes' : 'No') + '.'));
       const confirm = node('button','Confirm sponsor changes'); confirm.type = 'button'; summary.append(confirm);
       confirm.onclick = async () => {
-        if (busy || !active() || name !== nameInput.value.trim() || file !== logoInput.files?.[0] || white !== whiteInput.checked) return;
+        if (busy || !active() || name !== nameInput.value.trim() || file !== logoInput.files?.[0] || white !== whiteInput.checked ||
+            (white && colour.read() !== bg)) return;
         busy = true; confirm.disabled = review.disabled = cancel.disabled = true; status.textContent = 'Saving sponsor changes...';
         try {
           const receipt = (await requestSponsorEdit({action:'update',target_id:id,fields,confirmation:prepared.confirmation})).data;
@@ -1108,7 +1126,8 @@ function openSponsorCreate() {
   const bytes = new Uint8Array(16); window.crypto.getRandomValues(bytes);
   sponsorCreate = {request_id:Array.from(bytes,value => value.toString(16).padStart(2,'0')).join(''),prepared:null};
   ++sponsorCreateTicket; sponsorCreateLock(false);
-  $('sponsor-create-name').value = ''; $('sponsor-create-logo').value = ''; $('sponsor-create-logo-white').checked = true; showLocalLogo(null,$('sponsor-create-logo-preview'));
+  $('sponsor-create-name').value = ''; $('sponsor-create-logo').value = ''; $('sponsor-create-logo-white').checked = true;
+  $('sponsor-create-bg').value = '#FFFFFF'; $('sponsor-create-bg-picker').value = '#FFFFFF'; $('sponsor-create-bg-label').hidden = false; showLocalLogo(null,$('sponsor-create-logo-preview'));
   $('sponsor-create-status').textContent = '';
   $('sponsor-create-summary').replaceChildren(); $('sponsor-create-summary').hidden = true;
   $('sponsor-create').hidden = false; $('sponsor-create').scrollIntoView?.({block:'start'}); $('sponsor-create-name').focus();
@@ -1124,7 +1143,9 @@ async function createSponsor(confirming = false) {
   if (logoProblem(file)) { $('sponsor-create-status').textContent = logoProblem(file); return; }
   // The logo uploads once per chosen file; the review and creation both use that upload.
   if (current.logoFile !== file) { current.logoFile = file; current.logoId = null; }
-  const values = {name, logo_asset_id:current.logoId, logo_on_white:$('sponsor-create-logo-white').checked};
+  const onWhite = $('sponsor-create-logo-white').checked, bg = $('sponsor-create-bg').value.trim().toUpperCase();
+  if (onWhite && !/^#[0-9A-F]{6}$/.test(bg)) { $('sponsor-create-status').textContent = 'Enter a background colour like #FFFFFF.'; return; }
+  const values = {name, logo_asset_id:current.logoId, logo_on_white:onWhite, ...(onWhite && bg !== '#FFFFFF' ? {logo_background:bg} : {})};
   if (confirming && (!current.prepared || JSON.stringify(current.prepared.fields) !== JSON.stringify(values))) {
     sponsorCreateInvalidate(); return;
   }
@@ -1155,6 +1176,7 @@ async function createSponsor(confirming = false) {
     if (data?.environment !== config.environment || data.enabled !== false || !/^sponsor-[0-9a-f]{64}$/.test(data.new_target_id || '') ||
         !/^[0-9a-f]{64}$/.test(data.confirmation || '') || data.sponsor?.enabled !== false ||
         data.sponsor.name !== values.name || !isUploadedLogo(data.sponsor.logo_url) || data.sponsor.logo_on_white !== values.logo_on_white ||
+        (data.sponsor.logo_background ?? undefined) !== values.logo_background ||
         !Array.isArray(data.warnings) || data.warnings.length > 10 || data.warnings.some(v => typeof v !== 'string' || v.length > 1000)) throw Error('Invalid sponsor summary');
     current.prepared = {fields:values,confirmation:data.confirmation,target_id:data.new_target_id};
     sponsorCreateLock(false);
@@ -1844,7 +1866,7 @@ async function loadPreviewSponsor(campaignId) {
   const sponsor = campaign && catalog.sponsors.find(row => row.id === campaign.sponsor_id);
   if (!sponsor) { previewSponsor = {id:null,name:'',logo:null}; return; }
   if (previewSponsor.id === sponsor.id) return;
-  previewSponsor = {id:sponsor.id,name:sponsor.name || '',logo:null,onWhite:sponsor.logo_on_white !== false};
+  previewSponsor = {id:sponsor.id,name:sponsor.name || '',logo:null,onWhite:sponsor.logo_on_white !== false,background:sponsor.logo_background || '#FFFFFF'};
   if (!isUploadedLogo(sponsor.logo_url)) { if (sponsor.logo_url && safeUrl(sponsor.logo_url)) previewSponsor.logo = sponsor.logo_url; return; }
   try {
     const data = (await requestPublishedPreview({sponsor_id:sponsor.id})).data, url = new URL(data?.url);
@@ -1864,6 +1886,10 @@ function syncAdPreview() {
   loadPreviewSponsor(copy.campaign_id);
   for (const card of document.querySelectorAll('[data-ad-sponsor]')) {
     card.classList.toggle('no-card', previewSponsor.onWhite === false);
+    card.style.background = previewSponsor.onWhite === false ? '' : (previewSponsor.background || '#FFFFFF');
+    const rgb = parseInt((previewSponsor.background || '#FFFFFF').slice(1),16);
+    const dark = 0.299 * (rgb >> 16 & 255) + 0.587 * (rgb >> 8 & 255) + 0.114 * (rgb & 255) < 150;
+    card.style.color = previewSponsor.onWhite !== false && dark ? '#fff' : '';
     if (previewSponsor.logo) {
       if (card.querySelector('img')?.src !== previewSponsor.logo) {
         const image = node('img'); image.src = previewSponsor.logo; image.alt = previewSponsor.name + ' logo'; image.referrerPolicy = 'no-referrer';
@@ -2400,6 +2426,9 @@ $('sponsor-create-close').textContent = 'Cancel';
 $('new-sponsor').onclick = openSponsorCreate;
 $('sponsor-create-form').onsubmit = event => { event.preventDefault(); createSponsor(); };
 $('sponsor-create-form').oninput = sponsorCreateInvalidate;
+$('sponsor-create-logo-white').addEventListener('change',() => { $('sponsor-create-bg-label').hidden = !$('sponsor-create-logo-white').checked; });
+$('sponsor-create-bg-picker').addEventListener('input',() => { $('sponsor-create-bg').value = $('sponsor-create-bg-picker').value.toUpperCase(); });
+$('sponsor-create-bg').addEventListener('input',() => { const v = $('sponsor-create-bg').value.trim(); if (/^#[0-9a-f]{6}$/i.test(v)) $('sponsor-create-bg-picker').value = v; });
 $('sponsor-create-logo').addEventListener('change',() => {
   const file = $('sponsor-create-logo').files?.[0]; showLocalLogo(file,$('sponsor-create-logo-preview'));
   if (file && logoProblem(file)) $('sponsor-create-status').textContent = logoProblem(file);
