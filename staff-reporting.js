@@ -5,7 +5,7 @@ import { getAuth, setPersistence, browserSessionPersistence, GoogleAuthProvider,
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-app-check.js';
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-functions.js';
 import { reportingConfig as config } from './reporting-config.js';
-import { dateRange, validateReport, total, clickRate, selectRows, creativeOptions } from './report-model.mjs?v=3';
+import { dateRange, validateReport, total, clickRate, selectRows, creativeOptions } from './report-model.mjs?v=4';
 
 const $ = id => document.getElementById(id);
 const heading = document.querySelector('.identity h1');
@@ -132,6 +132,7 @@ function render() {
     ['Ad Displays', sums.displays.toLocaleString(), 'Number of times an ad was shown to a user'],
     ['Ad Clicks', sums.clicks.toLocaleString(), 'At most one click per displayed ad'],
     ['Continued Learning', sums.continues.toLocaleString(), 'Number of Keep Learning taps'],
+    ['Safety Info Taps', sums.safety_clicks.toLocaleString(), 'Taps on the Safety Information button'],
     ['Click Rate', clickRate(sums), 'Ad clicks divided by ad displays']]) {
     const card = document.createElement('article'); card.className = 'card';
     const title = document.createElement('h2'); title.textContent = label;
