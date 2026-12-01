@@ -162,6 +162,8 @@ function validateLibrary(data) {
           if (!Number.isSafeInteger(value) || value < 0) throw Error('Invalid weight');
         } else if (key === 'platforms') {
           if (!Array.isArray(value) || value.length > 2 || value.some(p => !['ios','android'].includes(p))) throw Error('Invalid platform');
+        } else if (key === 'module' && Array.isArray(value)) {
+          if (!value.length || value.length > 50 || value.some(v => typeof v !== 'string' || !v || v.length > 200)) throw Error('Invalid module list');
         } else if (['share_schedule','creative_overrides'].includes(key)) {
           if (!Array.isArray(value) || value.length > 200 || value.some(v => !v || typeof v !== 'object' || Array.isArray(v))) throw Error('Invalid schedule');
         } else if (typeof value !== 'string' || value.length > 4000) throw Error('Invalid text');
@@ -222,6 +224,7 @@ function display(key, value) {
   if (key === 'exam' && value == null) return 'All exams';
   if (key === 'module' && value == null) return 'All modules';
   if (value == null) return 'Not set';
+  if (key === 'module' && Array.isArray(value)) return value.map(item => targetLabel('module',item) || item).join(', ');
   if (['placement','exam','module'].includes(key)) return targetLabel(key,value) ? targetLabel(key,value) + ' (' + value + ')' : String(value);
   if (['start_at','end_at'].includes(key)) {
     const when = new Date(value);
@@ -1589,6 +1592,23 @@ function editField(parent, key, value, choices = null) {
       const wrap = node('label'); wrap.append(input,document.createTextNode(text)); control.append(wrap); return input;
     });
     read = () => inputs.filter(input => input.checked).map(input => input.value);
+  } else if (key === 'module' && parent.classList.contains('targeting-grid')) {
+    // Campaigns can target several modules of one exam. Nothing ticked means all modules.
+    box.classList.add('wide');
+    control = node('div',undefined,'choices module-choices'); control.id = id; control.setAttribute('role','group');
+    label.id = id + '-label'; control.setAttribute('aria-labelledby',label.id); label.removeAttribute('for');
+    const chosen = value == null ? [] : [value].flat();
+    const hint = node('p','Choose an exam first to pick modules. With no exam, the campaign covers all modules.','field-help module-hint');
+    control.append(hint);
+    const known = Object.entries(MODULES).flatMap(([exam,list]) => list.map(([option,text]) => [option,text,exam]));
+    for (const existing of chosen) if (!known.some(([option]) => option === existing)) known.push([existing,existing + ' (not used by the app)','']);
+    const inputs = known.map(([option,text,exam]) => {
+      const input = node('input'); input.type = 'checkbox'; input.value = option; input.checked = chosen.includes(option);
+      const wrap = node('label'); wrap.dataset.exam = exam; wrap.append(input,document.createTextNode(text.replace(/^[A-Z]+ \u2014 /,''))); control.append(wrap); return input;
+    });
+    // One module is stored as text, several as a list, none as "all modules".
+    read = () => { const ticked = inputs.filter(input => input.checked && !input.parentElement.hidden).map(input => input.value);
+      return ticked.length === 0 ? null : ticked.length === 1 ? ticked[0] : ticked; };
   } else if (['placement','exam','module'].includes(key)) {
     // Dropdowns use the exact values the app sends; blank exam or module means "all".
     control = node('select');
@@ -1633,7 +1653,19 @@ function editField(parent, key, value, choices = null) {
 }
 // Show only the chosen exam's modules; clear a module that belongs to a different exam.
 function linkExamAndModule(parent) {
-  const exam = parent.querySelector(':scope > .field-exam select'), module = parent.querySelector(':scope > .field-module select');
+  const exam = parent.querySelector(':scope > .field-exam select'), checklist = parent.querySelector(':scope > .field-module .module-choices');
+  if (exam && checklist) {
+    // Show only the chosen exam's modules; untick any from another exam.
+    const filter = () => {
+      for (const wrap of checklist.querySelectorAll('label')) {
+        const on = !!exam.value && (wrap.dataset.exam === exam.value || (!wrap.dataset.exam && wrap.querySelector('input').checked));
+        wrap.hidden = !on; if (!on) wrap.querySelector('input').checked = false;
+      }
+      checklist.querySelector('.module-hint').hidden = !!exam.value;
+    };
+    exam.addEventListener('change',filter); filter(); return;
+  }
+  const module = parent.querySelector(':scope > .field-module select');
   if (!exam || !module) return;
   const groups = [...module.querySelectorAll('optgroup')];
   const filter = () => {
@@ -2254,7 +2286,7 @@ async function publishEditor() {
       : catalog.campaigns.find(row => row.id === values.campaign_id);
     const summary = [values.name, parent?.name || '',
       'Starts: ' + display('start_at', values.start_at) + '\nEnds: ' + display('end_at', values.end_at),
-      'Targeting: ' + [values.exam || parent?.exam, values.module || parent?.module, ...(values.platforms || [])].filter(Boolean).join(', '),
+      'Targeting: ' + [values.exam || parent?.exam, [values.module || parent?.module].flat().join(', '), ...(values.platforms || [])].filter(Boolean).join(', '),
       'Publish these settings paused? The record will be Approved: No and Enabled: No until it is approved and delivery is started from its detail panel.',
       ...review.issues.filter(i => i.severity === 'warning').map(i => i.message)].filter(Boolean).join('\n\n');
     if (!window.confirm(summary)) { $('draft-status').textContent = 'Draft saved. Publishing cancelled.'; return; }
