@@ -1574,9 +1574,16 @@ function linkExamAndModule(parent) {
     const current = module.value;
     for (const group of groups) group.remove();
     for (const group of groups) if (!exam.value || group.dataset.exam === exam.value) module.append(group);
-    module.value = [...module.options].some(option => option.value === current) ? current : '';
+    // "All exams" means all modules too, so a module is only kept while its specialty is chosen.
+    module.value = exam.value && [...module.options].some(option => option.value === current) ? current : '';
   };
-  exam.addEventListener('change',filter); filter();
+  exam.addEventListener('change',filter);
+  // A module always belongs to a specialty: picking one under "All exams" selects its specialty.
+  module.addEventListener('change',() => {
+    const owner = module.selectedOptions[0]?.parentElement?.dataset?.exam;
+    if (owner && exam.value !== owner) { exam.value = owner; filter(); }
+  });
+  filter();
 }
 function editList(parent, key, values) {
   const box = node('fieldset',undefined,'wide'); box.append(node('legend',labels[key]));
