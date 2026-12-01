@@ -28,20 +28,24 @@ export function validateReport(data, request, environment = 'test') {
     const key = JSON.stringify([row.campaign_id, row.creative_id, row.platform]);
     if (seen.has(key)) throw new Error('Repeated summary in report.');
     seen.add(key);
-    for (const key of ['displays', 'clicks', 'continues']) {
-      if (!Number.isSafeInteger(row[key]) || row[key] < 0) throw new Error('Unreadable report.');
+    // Safety-information taps are newer; older reports leave them out (counted as 0).
+    const safetyClicks = row.safety_clicks ?? 0;
+    for (const value of [row.displays, row.clicks, row.continues, safetyClicks]) {
+      if (!Number.isSafeInteger(value) || value < 0) throw new Error('Unreadable report.');
     }
     return { campaign_id: row.campaign_id, creative_id: row.creative_id,
       campaign_name: row.campaign_name, creative_name: row.creative_name,
-      platform: row.platform, displays: row.displays, clicks: row.clicks, continues: row.continues };
+      platform: row.platform, displays: row.displays, clicks: row.clicks, continues: row.continues,
+      safety_clicks: safetyClicks };
   });
   return { ...data, rows, scope: headingScope };
 }
 
 export function total(rows) {
   const result = rows.reduce((sum, row) => ({ displays: sum.displays + row.displays,
-    clicks: sum.clicks + row.clicks, continues: sum.continues + row.continues }),
-    { displays: 0, clicks: 0, continues: 0 });
+    clicks: sum.clicks + row.clicks, continues: sum.continues + row.continues,
+    safety_clicks: sum.safety_clicks + (row.safety_clicks ?? 0) }),
+    { displays: 0, clicks: 0, continues: 0, safety_clicks: 0 });
   if (!Object.values(result).every(Number.isSafeInteger)) throw new Error('Report is too large.');
   return result;
 }
