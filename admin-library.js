@@ -60,7 +60,7 @@ const PAGE_SIZE = 25;
 let visibleCount = PAGE_SIZE;
 let emailLink = isSignInWithEmailLink(auth, window.location.href) ? window.location.href : '';
 const labels = { name:'Name', sponsor_id:'Sponsor', campaign_id:'Campaign', enabled:'Enabled', approved:'Approved',
-  logo_url:'Logo link', placement:'Placement', exam:'Exam', module:'Module', start_at:'Starts (inclusive)', end_at:'Ends (exclusive)',
+  logo_url:'Logo', placement:'Placement', exam:'Exam', module:'Module', start_at:'Starts (inclusive)', end_at:'Ends (exclusive)',
   platforms:'Platforms', exclusive:'Exclusive booking', share_schedule:'Campaign exposure share schedule',
   creative_overrides:'Exam/module creative overrides', rotation_weight:'Creative rotation weight', eyebrow_text:'Eyebrow text',
   headline:'Headline', body_text:'Body text', cta_text:'Button text', click_url:'Destination link', disclaimer_text:'Disclosure',
@@ -270,6 +270,12 @@ function detail(row) {
     const item = node('dd');
     if (['sponsor_id','campaign_id'].includes(key) && value != null) {
       item.append(document.createTextNode(name(key === 'sponsor_id' ? 'sponsors' : 'campaigns',value)),node('span','ID: ' + value,'field-id'));
+    } else if (key === 'logo_url' && section === 'sponsors' && isUploadedLogo(value)) {
+      const button = node('button','Show logo','secondary'); button.type = 'button';
+      const status = node('p','Uploaded logo','muted'); status.setAttribute('role','status');
+      const stage = node('div',undefined,'logo-stage');
+      button.onclick = () => showSponsorLogo(row,button,status,stage);
+      item.append(button,status,stage);
     } else if (key.endsWith('_url') && value && safeUrl(value)) {
       const link = node('a',value); link.href = value; link.target = '_blank'; link.rel = 'noopener noreferrer'; item.append(link);
     } else if (['share_schedule','creative_overrides'].includes(key)) {
@@ -957,17 +963,65 @@ function sponsorCreateLock(busy) {
   $('sponsor-create-review').disabled = busy;
   $('sponsor-create-close').disabled = busy;
 }
+// Sponsor logos are uploaded files, copied into delivery storage when the sponsor is saved.
+const LOGO_TYPES = ['image/jpeg','image/png','image/webp'], LOGO_LIMIT = 2 * 1024 * 1024;
+function isUploadedLogo(value) { return typeof value === 'string' && value.startsWith(config.publishedMediaPrefix + 'published/'); }
+function logoProblem(file) {
+  if (!file) return 'Choose a logo file.';
+  if (!LOGO_TYPES.includes(file.type) || !file.size || file.size > LOGO_LIMIT || file.name.length > 200) return 'Choose a JPEG, PNG, or WebP logo up to 2 MB.';
+  return '';
+}
+function showLocalLogo(file, image) {
+  if (image.dataset.url) URL.revokeObjectURL(image.dataset.url);
+  if (!file || logoProblem(file)) { image.hidden = true; image.removeAttribute('src'); delete image.dataset.url; return; }
+  image.dataset.url = URL.createObjectURL(file); image.src = image.dataset.url; image.hidden = false;
+}
+async function uploadLogo(file, status) {
+  const problem = logoProblem(file); if (problem) throw Object.assign(Error(problem),{shown:true});
+  status.textContent = 'Uploading logo\u2026';
+  const prepared = (await prepareUpload({draft_id:null,slot:'logo',name:file.name,size:file.size,content_type:file.type})).data;
+  const url = new URL(prepared.upload_url);
+  if (prepared.environment !== config.environment || !/^[0-9a-f]{32}$/.test(prepared.asset?.id || '') || prepared.asset.slot !== 'logo' ||
+      url.protocol !== 'https:' || url.hostname !== 'storage.googleapis.com' || url.username || url.password) throw Error('Invalid upload response');
+  await new Promise((resolve,reject) => {
+    const request = new XMLHttpRequest();
+    request.open('PUT',url.href); request.setRequestHeader('Content-Type',file.type); request.timeout = 5 * 60 * 1000;
+    request.onload = () => request.status >= 200 && request.status < 300 ? resolve() : reject(Error('Storage returned HTTP ' + request.status));
+    request.onerror = request.ontimeout = request.onabort = () => reject(Error('Upload interrupted'));
+    request.send(file);
+  });
+  status.textContent = 'Checking the logo\u2026';
+  const done = (await completeUpload({asset_id:prepared.asset.id})).data;
+  if (done.environment !== config.environment || done.asset?.id !== prepared.asset.id || done.asset.status !== 'ready') throw Error('Invalid completion');
+  return prepared.asset.id;
+}
+async function showSponsorLogo(row,button,status,stage) {
+  const id = row.id, run = generation;
+  const active = () => generation === run && section === 'sponsors' && selected === id;
+  button.disabled = true; status.textContent = 'Loading logo\u2026';
+  try {
+    const data = (await requestPublishedPreview({sponsor_id:id})).data, url = new URL(data?.url);
+    if (!active()) return;
+    if (data.environment !== config.environment || data.sponsor_id !== id || data.is_preview !== true || data.display_recorded !== false ||
+        url.origin + url.pathname !== row.logo_url || !url.searchParams.has('X-Goog-Signature')) throw Error('Invalid preview');
+    const image = node('img'); image.src = url.href; image.alt = (row.name || 'Sponsor') + ' logo'; image.referrerPolicy = 'no-referrer';
+    stage.replaceChildren(image); status.textContent = 'Uploaded logo. Preview only.';
+  } catch (error) {
+    if (active()) status.textContent = 'The logo could not be shown' + (error?.code ? ' (' + String(error.code).replace(/^functions\//,'') + ')' : '') + '.';
+  } finally { if (active()) button.disabled = false; }
+}
 function sponsorEditPanel(row) {
   if (!user || !catalog || editor || section !== 'sponsors' || selected !== row.id) return;
   const existing = $('sponsor-edit-panel'); if (existing) existing.remove();
   const panel = node('section',undefined,'note'); panel.id = 'sponsor-edit-panel';
   panel.append(node('h3','Edit sponsor'));
-  const form = node('form'), nameLabel = node('label','Name'), logoLabel = node('label','HTTPS logo link');
-  const nameInput = node('input'), logoInput = node('input');
-  nameInput.required = logoInput.required = true; nameInput.maxLength = 200;
-  logoInput.maxLength = 2048; logoInput.type = 'url';
-  nameInput.value = row.name; logoInput.value = row.logo_url;
-  nameLabel.append(nameInput); logoLabel.append(logoInput);
+  const form = node('form'), nameLabel = node('label','Name'), logoLabel = node('label','Replace logo (optional)');
+  const nameInput = node('input'), logoInput = node('input'), logoImage = node('img',undefined,'logo-preview');
+  nameInput.required = true; nameInput.maxLength = 200;
+  logoInput.type = 'file'; logoInput.accept = LOGO_TYPES.join(','); logoImage.hidden = true; logoImage.alt = 'New logo preview';
+  nameInput.value = row.name;
+  nameLabel.append(nameInput); logoLabel.append(logoInput,node('small','JPEG, PNG or WebP \u00b7 up to 2 MB. Leave empty to keep the current logo.','field-help'),logoImage);
+  let uploaded = null;
   const status = node('p'); status.setAttribute('role','status');
   const review = node('button','Review changes'); review.type = 'submit';
   const cancel = node('button','Cancel','related'); cancel.type = 'button';
@@ -975,30 +1029,38 @@ function sponsorEditPanel(row) {
   form.append(nameLabel,logoLabel,review,cancel,status,summary); panel.append(form); $('details').append(panel);
   let busy = false, ticket = 0;
   cancel.onclick = () => { ++ticket; panel.remove(); };
-  nameInput.oninput = logoInput.oninput = () => { ++ticket; summary.replaceChildren(); status.textContent = ''; };
+  nameInput.oninput = () => { ++ticket; summary.replaceChildren(); status.textContent = ''; };
+  logoInput.onchange = () => {
+    ++ticket; uploaded = null; summary.replaceChildren();
+    const file = logoInput.files?.[0]; showLocalLogo(file,logoImage);
+    status.textContent = file ? logoProblem(file) : '';
+  };
   form.onsubmit = async event => {
     event.preventDefault(); if (busy || !form.reportValidity()) return;
-    const fields = {name:nameInput.value.trim(),logo_url:logoInput.value.trim()};
-    if (fields.name === row.name && fields.logo_url === row.logo_url) {
-      status.textContent = 'Change the name or logo link to continue.'; return;
-    }
+    const file = logoInput.files?.[0], name = nameInput.value.trim();
+    if (name === row.name && !file) { status.textContent = 'Change the name or choose a new logo to continue.'; return; }
+    if (file && logoProblem(file)) { status.textContent = logoProblem(file); return; }
     const run = generation, uid = user.uid, id = row.id, current = ++ticket;
     const active = () => generation === run && user?.uid === uid && panel.isConnected &&
       section === 'sponsors' && selected === id && ticket === current;
     busy = true; review.disabled = true; summary.replaceChildren(); status.textContent = 'Preparing sponsor review...';
     try {
+      if (file && !uploaded) uploaded = await uploadLogo(file,status);
+      if (!active()) return;
+      const fields = {name, ...(file ? {logo_asset_id:uploaded} : {})};
+      status.textContent = 'Preparing sponsor review...';
       const prepared = (await requestSponsorEdit({action:'prepare',target_id:id,fields})).data;
       if (!active()) return;
       if (prepared?.environment !== config.environment || prepared.target_id !== id ||
-          !/^[0-9a-f]{64}$/.test(prepared.confirmation || '') ||
-          prepared.after?.name !== fields.name || prepared.after?.logo_url !== fields.logo_url ||
+          !/^[0-9a-f]{64}$/.test(prepared.confirmation || '') || prepared.after?.name !== name ||
+          (file ? !isUploadedLogo(prepared.after?.logo_url) : prepared.after?.logo_url !== row.logo_url) ||
           prepared.after?.enabled !== row.enabled) throw Error('Invalid review');
-      summary.append(node('p','Name: ' + row.name + ' → ' + fields.name),
-        node('p','Logo: ' + row.logo_url + ' → ' + fields.logo_url),
-        node('p','Enabled remains ' + (row.enabled ? 'Yes' : 'No') + '. Check that the new logo image loads before confirming.'));
+      summary.append(node('p','Name: ' + (name === row.name ? name + ' (unchanged)' : row.name + ' \u2192 ' + name)),
+        node('p','Logo: ' + (file ? 'replaced with ' + file.name : 'unchanged')),
+        node('p','Enabled remains ' + (row.enabled ? 'Yes' : 'No') + '.'));
       const confirm = node('button','Confirm sponsor changes'); confirm.type = 'button'; summary.append(confirm);
       confirm.onclick = async () => {
-        if (busy || !active() || fields.name !== nameInput.value.trim() || fields.logo_url !== logoInput.value.trim()) return;
+        if (busy || !active() || name !== nameInput.value.trim() || file !== logoInput.files?.[0]) return;
         busy = true; confirm.disabled = review.disabled = cancel.disabled = true; status.textContent = 'Saving sponsor changes...';
         try {
           const receipt = (await requestSponsorEdit({action:'update',target_id:id,fields,confirmation:prepared.confirmation})).data;
@@ -1015,8 +1077,8 @@ function sponsorEditPanel(row) {
       };
       status.textContent = 'Review ready. Nothing has changed yet.';
     } catch (error) {
-      if (active()) status.textContent = error?.code?.includes('aborted') ? 'Sponsor changed. Refresh and review again.' :
-        'Review could not be prepared. Check the name, HTTPS logo link, and connection.';
+      if (active()) status.textContent = error?.shown ? error.message : error?.code?.includes('aborted') ? 'Sponsor changed. Refresh and review again.' :
+        checkReason(error,'Review could not be prepared. Check the name, the logo file, and your connection.');
     } finally { busy = false; if (panel.isConnected) review.disabled = false; }
   };
   nameInput.focus(); panel.scrollIntoView?.({block:'nearest'});
@@ -1034,7 +1096,7 @@ function openSponsorCreate() {
   const bytes = new Uint8Array(16); window.crypto.getRandomValues(bytes);
   sponsorCreate = {request_id:Array.from(bytes,value => value.toString(16).padStart(2,'0')).join(''),prepared:null};
   ++sponsorCreateTicket; sponsorCreateLock(false);
-  $('sponsor-create-name').value = ''; $('sponsor-create-logo').value = '';
+  $('sponsor-create-name').value = ''; $('sponsor-create-logo').value = ''; showLocalLogo(null,$('sponsor-create-logo-preview'));
   $('sponsor-create-status').textContent = '';
   $('sponsor-create-summary').replaceChildren(); $('sponsor-create-summary').hidden = true;
   $('sponsor-create').hidden = false; $('sponsor-create').scrollIntoView?.({block:'start'}); $('sponsor-create-name').focus();
@@ -1043,15 +1105,14 @@ async function createSponsor(confirming = false) {
   if (!user || !catalog || !sponsorCreate || sponsorCreateBusy || editor) return;
   if (!$('sponsor-create-form').reportValidity()) return;
   const current = sponsorCreate, run = generation, uid = user.uid, currentCatalog = catalog;
-  const values = {name:$('sponsor-create-name').value.trim(),logo_url:$('sponsor-create-logo').value.trim()};
-  if (!values.name || values.name.length > 200 || /[\u0000-\u001f\u007f]/.test(values.name)) {
+  const name = $('sponsor-create-name').value.trim(), file = $('sponsor-create-logo').files?.[0];
+  if (!name || name.length > 200 || /[\u0000-\u001f\u007f]/.test(name)) {
     $('sponsor-create-status').textContent = 'Enter a name of 1 to 200 characters without control characters.'; return;
   }
-  try {
-    const logo = new URL(values.logo_url);
-    if (logo.protocol !== 'https:' || !logo.hostname || logo.username || logo.password ||
-        values.logo_url.length > 2048 || /[\s\u0000-\u001f\u007f]/.test(values.logo_url)) throw Error();
-  } catch { $('sponsor-create-status').textContent = 'Enter a complete HTTPS logo link without whitespace or embedded credentials.'; return; }
+  if (logoProblem(file)) { $('sponsor-create-status').textContent = logoProblem(file); return; }
+  // The logo uploads once per chosen file; the review and creation both use that upload.
+  if (current.logoFile !== file) { current.logoFile = file; current.logoId = null; }
+  const values = {name, logo_asset_id:current.logoId};
   if (confirming && (!current.prepared || JSON.stringify(current.prepared.fields) !== JSON.stringify(values))) {
     sponsorCreateInvalidate(); return;
   }
@@ -1061,6 +1122,11 @@ async function createSponsor(confirming = false) {
   sponsorCreateLock(true);
   $('sponsor-create-status').textContent = confirming ? 'Creating disabled sponsor...' : 'Reviewing sponsor details...';
   try {
+    if (!values.logo_asset_id) {
+      values.logo_asset_id = current.logoId = await uploadLogo(file,$('sponsor-create-status'));
+      if (!active()) return;
+      $('sponsor-create-status').textContent = 'Reviewing sponsor details...';
+    }
     const data = (await requestSponsorCreate({action:confirming ? 'create' : 'prepare',request_id:current.request_id,fields:values,
       ...(confirming ? {confirmation:prepared.confirmation} : {})})).data;
     if (!active()) return;
@@ -1076,7 +1142,7 @@ async function createSponsor(confirming = false) {
     }
     if (data?.environment !== config.environment || data.enabled !== false || !/^sponsor-[0-9a-f]{64}$/.test(data.new_target_id || '') ||
         !/^[0-9a-f]{64}$/.test(data.confirmation || '') || data.sponsor?.enabled !== false ||
-        data.sponsor.name !== values.name || data.sponsor.logo_url !== values.logo_url ||
+        data.sponsor.name !== values.name || !isUploadedLogo(data.sponsor.logo_url) ||
         !Array.isArray(data.warnings) || data.warnings.length > 10 || data.warnings.some(v => typeof v !== 'string' || v.length > 1000)) throw Error('Invalid sponsor summary');
     current.prepared = {fields:values,confirmation:data.confirmation,target_id:data.new_target_id};
     sponsorCreateLock(false);
@@ -1089,9 +1155,9 @@ async function createSponsor(confirming = false) {
     if (error?.code?.includes('aborted')) {
       current.prepared = null; $('sponsor-create-summary').replaceChildren(); $('sponsor-create-summary').hidden = true;
     }
-    $('sponsor-create-status').textContent = error?.code?.includes('aborted') ? 'The form or catalog changed. Review the sponsor again.' :
+    $('sponsor-create-status').textContent = error?.shown ? error.message : error?.code?.includes('aborted') ? 'The form or catalog changed. Review the sponsor again.' :
       confirming ? 'Creation could not be confirmed. Refresh the library to check whether the sponsor was created before starting a new form.' :
-      'The review could not be prepared. Check the name, HTTPS logo link, connection, and test service access, then try again.';
+      checkReason(error,'The review could not be prepared. Check the name, the logo file, and your connection, then try again.');
   } finally { if (sponsorCreate === current && generation === run && user?.uid === uid) sponsorCreateLock(false); }
 }
 async function pauseCreative(row,button) {
@@ -2228,6 +2294,10 @@ $('sponsor-create-close').textContent = 'Cancel';
 $('new-sponsor').onclick = openSponsorCreate;
 $('sponsor-create-form').onsubmit = event => { event.preventDefault(); createSponsor(); };
 $('sponsor-create-form').oninput = sponsorCreateInvalidate;
+$('sponsor-create-logo').addEventListener('change',() => {
+  const file = $('sponsor-create-logo').files?.[0]; showLocalLogo(file,$('sponsor-create-logo-preview'));
+  if (file && logoProblem(file)) $('sponsor-create-status').textContent = logoProblem(file);
+});
 $('sponsor-create-form').onchange = sponsorCreateInvalidate;
 $('sponsor-create-close').onclick = () => {
   if (sponsorCreateBusy) return;
