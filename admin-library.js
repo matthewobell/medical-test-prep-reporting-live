@@ -68,7 +68,19 @@ const labels = { name:'Name', sponsor_id:'Sponsor', campaign_id:'Campaign', enab
   media_type:'Media type', image_url:'Image link', video_url:'Video link', video_poster_image_url:'Video poster link',
   display_format:'Display format', video_muted_by_default:'Video muted by default',
   button_color:'Button colour', warning_title:'Boxed warning title', warning_text:'Boxed warning text',
-  safety_link_text:'Safety button text', safety_link_url:'Safety information link' };
+  safety_link_text:'Safety button text', safety_link_url:'Safety information link',
+  background_color:'Background colour', text_color:'Text colour', button_text_color:'Button text colour',
+  eyebrow_style:'"Supported by" text', headline_style:'Headline text', body_style:'Body text style', button_style:'Button text style',
+  continue_style:'"Continue to quiz results" text', text_alignment:'Text alignment' };
+// Ad look (all optional; empty = the app's standard look). Same names and checks as the ad server.
+const DESIGN_COLOR_KEYS = ['background_color','text_color','button_text_color'];
+const STYLE_KEYS = ['eyebrow_style','headline_style','body_style','button_style','continue_style'];
+const DESIGN_KEYS = [...DESIGN_COLOR_KEYS, ...STYLE_KEYS, 'text_alignment'];
+const TEXT_SIZES = [['small','Small'],['medium','Medium'],['large','Large']];
+const TEXT_WEIGHTS = [['regular','Regular'],['medium','Medium'],['semibold','Semibold'],['bold','Bold']];
+const TEXT_STYLES = TEXT_SIZES.flatMap(([size,sizeName]) => TEXT_WEIGHTS.map(([weight,weightName]) => [size + '_' + weight, sizeName + ' \u00b7 ' + weightName]));
+const ALIGNMENTS = [['left','Left'],['center','Centre'],['right','Right']];
+const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
 const SAFETY_DEFAULT = 'Tap here for Important Safety Information and Full Prescribing Information';
 const BUTTON_DEFAULT = '#2C426A';
 // Targeting choices that match what the app sends when it asks for an ad.
@@ -83,7 +95,7 @@ function targetLabel(key, value) {
 const fields = {
   sponsors:['name','enabled','logo_url','logo_on_white','logo_background'],
   campaigns:['name','sponsor_id','approved','enabled','start_at','end_at','platforms','placement','exam','module','exclusive','share_schedule','creative_overrides'],
-  creatives:['name','campaign_id','approved','enabled','start_at','end_at','platforms','rotation_weight','eyebrow_text','headline','body_text','cta_text','click_url','disclaimer_text','display_format','media_type','image_url','video_url','video_poster_image_url','video_muted_by_default','button_color','warning_title','warning_text','safety_link_text','safety_link_url']
+  creatives:['name','campaign_id','approved','enabled','start_at','end_at','platforms','rotation_weight','eyebrow_text','headline','body_text','cta_text','click_url','disclaimer_text','display_format','media_type','image_url','video_url','video_poster_image_url','video_muted_by_default','button_color','warning_title','warning_text','safety_link_text','safety_link_url',...DESIGN_KEYS]
 };
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -229,7 +241,10 @@ function display(key, value) {
   if (key === 'logo_background') return value || '#FFFFFF (white)';
   if (key === 'exam' && value == null) return 'All exams';
   if (key === 'module' && value == null) return 'All modules';
+  if (value == null && DESIGN_KEYS.includes(key)) return 'Standard';
   if (value == null) return 'Not set';
+  if (STYLE_KEYS.includes(key)) return (TEXT_STYLES.find(([option]) => option === value) || [value,value])[1];
+  if (key === 'text_alignment') return (ALIGNMENTS.find(([option]) => option === value) || [value,value])[1];
   if (key === 'module' && Array.isArray(value)) return value.map(item => targetLabel('module',item) || item).join(', ');
   if (['placement','exam','module'].includes(key)) return targetLabel(key,value) ? targetLabel(key,value) + ' (' + value + ')' : String(value);
   if (['start_at','end_at'].includes(key)) {
@@ -260,7 +275,8 @@ function detail(row) {
     ['Overview',['name','campaign_id','approved','enabled','rotation_weight']],
     ['Schedule',['start_at','end_at']],['Targeting',['platforms']],
     ['Content',['eyebrow_text','headline','body_text','cta_text','click_url','button_color','disclaimer_text','warning_title','warning_text','safety_link_text','safety_link_url']],
-    ['Media',['display_format','media_type','image_url','video_url','video_poster_image_url','video_muted_by_default']]
+    ['Media',['display_format','media_type','image_url','video_url','video_poster_image_url','video_muted_by_default']],
+    ['Design',DESIGN_KEYS]
   ] : [['Overview',fields[section]]];
   if (!groups.some(([title]) => title === detailTab)) detailTab = 'Overview';
   const panes = [], buttons = [], nav = node('nav',undefined,'detail-tabs');
@@ -1634,6 +1650,29 @@ function editField(parent, key, value, choices = null) {
     text.oninput = () => { if (/^#[0-9a-f]{6}$/i.test(text.value)) picker.value = text.value; };
     control.append(picker,text);
     read = () => text.value.trim() ? text.value.trim().toUpperCase() : null;
+  } else if (DESIGN_COLOR_KEYS.includes(key)) {
+    // Background, text and button-text colours; blank uses the app's standard (readable) colours.
+    control = node('div',undefined,'colour-field'); control.id = id;
+    const picker = node('input'), text = node('input');
+    picker.type = 'color'; picker.value = HEX_COLOR.test(value || '') ? value.toLowerCase() : '#1b2942';
+    picker.setAttribute('aria-label','Pick ' + (labels[key] || key).toLowerCase());
+    text.maxLength = 7; text.placeholder = 'Standard (e.g. #FFFFFF)'; text.value = value || '';
+    text.setAttribute('aria-label',(labels[key] || key) + ' code');
+    const check = () => text.setCustomValidity(text.value.trim() === '' || HEX_COLOR.test(text.value.trim()) ? '' : 'Use a colour code like #1B2942.');
+    picker.oninput = () => { text.value = picker.value.toUpperCase(); check(); };
+    text.oninput = () => { check(); if (HEX_COLOR.test(text.value.trim())) picker.value = text.value.trim().toLowerCase(); };
+    const clear = node('button','Use standard','secondary'); clear.type = 'button';
+    clear.onclick = () => { text.value = ''; check(); dirty = true; invalidateReview(); syncAdPreview(); };
+    control.append(picker,text,clear); check();
+    read = () => text.value.trim() ? text.value.trim().toUpperCase() : null;
+  } else if (STYLE_KEYS.includes(key) || key === 'text_alignment') {
+    control = node('select');
+    const options = key === 'text_alignment' ? ALIGNMENTS : TEXT_STYLES;
+    control.append(new Option(key === 'text_alignment' ? 'Standard (centre)' : 'Standard',''));
+    for (const [option,text] of options) control.append(new Option(text,option));
+    if (value != null && !options.some(([option]) => option === value)) control.append(new Option(String(value) + ' (not recognised)',String(value)));
+    control.value = value ?? '';
+    read = () => control.value === '' ? null : control.value;
   } else if (key === 'module' && parent.classList.contains('targeting-grid')) {
     // Campaigns can target several modules of one exam. Nothing ticked means all modules.
     box.classList.add('wide');
@@ -1782,10 +1821,12 @@ function openEditor(draft) {
     grid.append(node('p','Rotation weight applies within a campaign, not to its exposure share.','wide field-help'));
     for (const [title,subtitle,keys] of [
       ['Copy','Headline, body, button and link',['eyebrow_text','headline','body_text','disclaimer_text','cta_text','click_url']],
-      ['Button and safety information','Button colour, boxed warning or safety link',['button_color','warning_title','warning_text','safety_link_text','safety_link_url']]
+      ['Button and safety information','Button colour, boxed warning or safety link',['button_color','warning_title','warning_text','safety_link_text','safety_link_url']],
+      ['Design','Colours, text styles and alignment (optional)',DESIGN_KEYS]
     ]) {
       const panel = disclosure(title,subtitle,keys.length + ' fields');
       const content = node('div',undefined,'field-grid'); panel.append(content); root.append(panel);
+      if (title === 'Design') content.append(node('p','Leave anything empty for the standard look; the apps pick readable text, button and status-bar colours from the background. Fullscreen ads fill the phone screen: use tall images or videos (9:16, e.g. 1080 \u00d7 1920).','wide field-help'));
       for (const key of keys) parents[key] = content;
       if (keys.includes('warning_title')) {
         // The bottom of the ad shows nothing, a boxed warning, or a safety-information button.
@@ -1814,7 +1855,9 @@ function openEditor(draft) {
     readers.push([key,['share_schedule','creative_overrides'].includes(key) ? editList(parent,key,draft.fields[key]) : editField(parent,key,draft.fields[key],choices)]);
   }
   editorRead = () => {
-    const values = Object.fromEntries(readers.map(([key,read]) => [key,read()]));
+    // Empty design settings are left out (standard look), so older ad servers still accept the draft.
+    const values = Object.fromEntries(readers.map(([key,read]) => [key,read()])
+      .filter(([key,value]) => value != null || !DESIGN_KEYS.includes(key)));
     if (editor.kind !== 'creative') return values;
     // Only the chosen bottom section is kept: a boxed warning or a safety link, never both.
     const mode = $('safety-mode')?.value || 'none';
@@ -1845,21 +1888,36 @@ function disclosure(title,subtitle,count) {
   summary.append(heading,node('span',count,'disclosure-count')); box.append(summary); return box;
 }
 function adPreviewScreen() {
-  // Mirrors the app: "Supported by", sponsor card, media card, body, main button, Keep Learning, bottom section.
+  // Mirrors the apps. Square (card): "Supported by", sponsor card, picture, headline, body, button,
+  // "Continue to quiz results", bottom section. Fullscreen: the picture fills the screen and the text
+  // sits in two glass boxes.
   const screen = node('div',undefined,'phone-screen ad-preview-screen');
   const ad = node('div',undefined,'ad-preview');
-  ad.append(node('span','5','ad-preview-counter'),node('p','Supported by','ad-preview-supported'));
+  const top = node('div',undefined,'ad-preview-top ad-preview-box');
+  const supported = node('p','Supported by','ad-preview-supported'); supported.dataset.adStyle = 'eyebrow';
   const sponsor = node('div',undefined,'ad-preview-sponsor'); sponsor.dataset.adSponsor = '';
+  top.append(supported,sponsor);
   const media = node('div',undefined,'ad-preview-media');
   media.setAttribute('aria-label','Saved creative media');
-  const body = node('p',undefined,'ad-preview-body_text'); body.dataset.adCopy = 'body_text';
-  const cta = node('p',undefined,'ad-preview-cta_text'); cta.dataset.adCopy = 'cta_text';
-  const keep = node('p','Keep Learning','ad-preview-keep');
+  const bottom = node('div',undefined,'ad-preview-bottom ad-preview-box');
+  for (const [field,tag,style] of [['headline','h3','headline'],['body_text','p','body'],['cta_text','p','button']]) {
+    const text = node(tag,undefined,'ad-preview-' + field); text.dataset.adCopy = field; text.dataset.adStyle = style; bottom.append(text);
+  }
+  const next = node('p','Continue to quiz results in 5','ad-preview-continue'); next.dataset.adStyle = 'continue';
   const warning = node('div',undefined,'ad-preview-warning'); warning.dataset.adWarning = '';
   warning.append(node('strong'),node('span'));
   const safety = node('div',undefined,'ad-preview-safety'); safety.dataset.adSafety = '';
-  ad.append(sponsor,media,body,cta,keep,warning,safety);
+  bottom.append(next,warning,safety);
+  ad.append(top,media,bottom);
   screen.append(ad); return {screen,media};
+}
+// Text sizes (app points on a ~390-point-wide phone) and weights for the Small/Medium/Large styles.
+const PREVIEW_SIZES = { eyebrow:[12,14,16], headline:[16,18,22], body:[13,15,17], button:[13,15,17], continue:[12,14,16] };
+const PREVIEW_DEFAULTS = { eyebrow:'medium_semibold', headline:'medium_bold', body:'medium_regular', button:'medium_semibold', continue:'medium_semibold' };
+const PREVIEW_WEIGHTS = { regular:400, medium:500, semibold:600, bold:700 };
+function previewIsDark(hex) {
+  const n = parseInt(hex.slice(1),16);
+  return (0.299*((n>>16)&255) + 0.587*((n>>8)&255) + 0.114*(n&255)) < 150;
 }
 // The parent campaign's sponsor: its name, and its uploaded logo once loaded.
 let previewSponsor = {id:null,name:'',logo:null};
@@ -1918,7 +1976,29 @@ function syncAdPreview() {
   if (panes.length && panes.every(pane => pane.hidden || !used.includes(pane.dataset.slot))) document.querySelector('.media-section .media-tabs button[data-slot="' + used[0] + '"]')?.click();
   // The app shows square unless fullscreen is chosen.
   const fullscreen = copy.display_format === 'fullscreen';
-  for (const screen of document.querySelectorAll('.ad-preview-screen')) screen.classList.toggle('fullscreen-format', fullscreen);
+  // Colours with the same defaults as the apps
+  const colour = key => HEX_COLOR.test(copy[key] || '') ? copy[key] : null;
+  const background = fullscreen ? '#1B2942' : (colour('background_color') || '#1B2942');
+  const textColour = colour('text_color') || (fullscreen || previewIsDark(background) ? '#FFFFFF' : '#1B2942');
+  const button = colour('button_color') || (fullscreen ? '#FFFFFF' : previewIsDark(background) ? '#2C426A' : '#1B2942');
+  const buttonText = colour('button_text_color') || (previewIsDark(button) ? '#FFFFFF' : '#1B2942');
+  const align = ALIGNMENTS.some(([option]) => option === copy.text_alignment) ? copy.text_alignment : 'center';
+  for (const screen of document.querySelectorAll('.ad-preview-screen')) {
+    screen.classList.toggle('fullscreen-format', fullscreen);
+    screen.dataset.align = align;
+    screen.style.background = background; screen.style.color = textColour;
+    for (const field of screen.querySelectorAll('[data-ad-style]')) {
+      const kind = field.dataset.adStyle, key = kind + '_style';
+      const [size, weight] = (TEXT_STYLES.some(([option]) => option === copy[key]) ? copy[key] : PREVIEW_DEFAULTS[kind]).split('_');
+      field.style.fontSize = (PREVIEW_SIZES[kind][['small','medium','large'].indexOf(size)] / 3.9) + 'cqw';
+      field.style.fontWeight = PREVIEW_WEIGHTS[weight];
+    }
+    const cta = screen.querySelector('.ad-preview-cta_text');
+    if (cta) { cta.style.background = button; cta.style.color = buttonText; }
+    // A faint edge so a white logo card still shows on a light background (as in the apps)
+    for (const card of screen.querySelectorAll('[data-ad-sponsor]'))
+      card.style.boxShadow = !fullscreen && !previewIsDark(background) ? 'inset 0 0 0 1px rgba(27,41,66,.12)' : '';
+  }
 }
 // Square-format ads show pictures and videos in a fixed area about 5:4 (wider than tall); other shapes are trimmed.
 function squareNote(media, status) {
@@ -1965,7 +2045,10 @@ function uploadControls(box) {
     const label = node('label',title); label.htmlFor = id;
     const file = node('input'); file.id = id; file.type = 'file'; file.accept = slot === 'video' ? 'video/mp4' : 'image/jpeg,image/png,image/webp';
     file.disabled = false;
-    const help = node('p',(slot === 'video' ? 'MP4 \u00b7 up to 50 MB' : 'JPEG, PNG, WebP \u00b7 up to 10 MB') + ' \u00b7 square-format ads: 1350 \u00d7 1080 (5:4) recommended','field-help');
+    const help = node('p',(slot === 'video'
+      ? 'MP4 \u00b7 up to 50 MB. Recommended: 15 seconds or less, 720p, under 8 MB, saved with \u201cfast start\u201d so it begins playing quickly. Always add a video cover: it shows while the video loads.'
+      : slot === 'poster' ? 'JPEG, PNG, WebP \u00b7 up to 10 MB. Shown while the video loads, so use the video\u2019s opening frame.'
+      : 'JPEG, PNG, WebP \u00b7 up to 10 MB') + ' Square-format ads: 1350 \u00d7 1080 (5:4); fullscreen ads: 1080 \u00d7 1920 (9:16).','field-help');
     const status = node('p',mediaSource(slot),'muted'); status.setAttribute('role','status');
     const progress = node('progress'); progress.max = 100; progress.value = 0; progress.hidden = true; progress.setAttribute('aria-label',title + ' upload progress');
     const preview = node('button','Show in preview','secondary'); preview.type = 'button';
@@ -2004,7 +2087,7 @@ function uploadControls(box) {
     preview.onclick = () => editor.fields.media_assets[slot] ? previewMedia(slot,preview,status,player) : publishedDraftPreview(slot,preview,status,player);
     wrap.autoPreview = () => { if (!preview.hidden && !player.children.length && !dirty && !draftBusy) preview.click(); };
     removeSaved.onclick = () => removeMediaFile(slot,removeSaved,preview,status,player,file);
-    controls.append(label,file,help,status,progress,preview,removeSaved,node('p','Preview frame','field-help'),devices,node('p','Draft text with the current file. The button is inactive and the 5 is a static sample. Native app layout may differ.','field-help'));
+    controls.append(label,file,help,status,progress,preview,removeSaved,node('p','Preview frame','field-help'),devices,node('p','Draft text with the current file. The button is inactive and the countdown is a static sample. Native app layout may differ.','field-help'));
     wrap.append(controls,phone); zone.append(wrap);
   }
   box.append(zone); syncAdPreview();
